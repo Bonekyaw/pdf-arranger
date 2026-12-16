@@ -1,0 +1,2226 @@
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::time::Duration;
+
+use gpui::{
+    AppContext, ClickEvent, Context, ExternalPaths, FocusHandle, Focusable, InteractiveElement,
+    IntoElement, MouseButton, ObjectFit, ParentElement, Pixels, Render, RenderImage, SharedString,
+    StatefulInteractiveElement, Styled, StyledImage, Window, div, img, px, rgb,
+};
+use gpui::prelude::FluentBuilder;
+
+use crate::actions::*;
+use crate::model::{Dims, Page, PasteMode, Sides, Workspace};
+use crate::pdf::booklet::{impose_booklet, unimpose_booklet};
+use crate::pdf::merge::merge_pages_to_sheet;
+use crate::pdf::{
+    ExportPreset, ThumbKey, create_blank_pages, export_selection, export_pdf_with_preset,
+    import_pdfs, init_pdfium, render_thumbnail,
+};
+use crate::rules::{Step, delete_ruleset, run_ex as run_rules, save_ruleset};
+use crate::ui::auto_arrange::AutoArrangeUi;
+use crate::ui::dialogs::{CropMode, Dialog};
+use crate::ui::guide::{auto_arrange_guide_entries, toolbar_guide_entries};
+use crate::ui::theme;
+
+const BASE_THUMB: f32 = 140.0;
+
+pub struct AppView {
+    pub workspace: Workspace,
+    focus_handle: FocusHandle,
+    thumbnails: HashMap<ThumbKey, Arc<RenderImage>>,
+    pending_thumbs: HashMap<ThumbKey, bool>,
+    status: SharedString,
+    dialog: Option<Dialog>,
+    /// One-shot smoke: import test PDF and Run Auto Arrange when env is set.
+    verify_aa_started: bool,
+    /// True while Auto Arrange is applying (full-app loading overlay).
+    aa_running: bool,
+    /// Last Save / Save As quality choice (reused by Save when path exists).
+    last_export_preset: ExportPreset,
+}
+
+impl AppView {
+    pub fn new(cx: &mut Context<Self>) -> Self {
+        if let Err(e) = init_pdfium() {
+            eprintln!("PDFium init warning: {e}");
+        }
+        let verify = std::env::var_os("PDF_RANGER_VERIFY_AA").is_some();
+        Self {
+            workspace: Workspace::new(),
+            focus_handle: cx.focus_handle(),
+            thumbnails: HashMap::new(),
+            pending_thumbs: HashMap::new(),
+            status: "Open a PDF to begin".into(),
+            // Show Burmese guide on first launch (skip when verifying Auto Arrange).
+            dialog: if verify {
+                None
+            } else {
+                Some(Dialog::guide())
+            },
+            verify_aa_started: false,
+            aa_running: false,
+            last_export_preset: ExportPreset::High,
+        }
+    }
+
+    fn maybe_start_aa_verify(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.verify_aa_started || std::env::var_os("PDF_RANGER_VERIFY_AA").is_none() {
+            return;
+        }
+        self.verify_aa_started = true;
+
+        eprintln!("[auto-arrange] verify: creating 2 blank pages");
+        match create_blank_pages(&mut self.workspace.sources, 2, Dims::new(200.0, 100.0)) {
+            Ok(pages) => {
+                let n = pages.len();
+                self.workspace.append_pages(pages);
+                eprintln!("[auto-arrange] verify: ready with {n} page(s)");
+            }
+            Err(e) => {
+                eprintln!("[auto-arrange] verify: blank pages failed: {e}");
+                self.status = format!("Verify setup failed: {e}").into();
+                cx.notify();
+                return;
+            }
+        }
+
+        let mut ui = AutoArrangeUi::new();
+        ui.set = crate::rules::RuleSet::example_unbound_keep_left();
+        ui.selected_rule = 0;
+        ui.show_help = false;
+        self.dialog = Some(Dialog::AutoArrange(ui));
+        let set = crate::rules::RuleSet::example_unbound_keep_left();
+        // Uses the normal Run path (loading overlay → engine → replace pages).
+        self.run_auto_arrange_with_rules(&set.rules, set.reverse_deferred, window, cx);
+    }
+
+    fn set_status(&mut self, msg: impl Into<SharedString>, cx: &mut Context<Self>) {
+        self.status = msg.into();
+        cx.notify();
+    }
+
+    fn thumb_edge(&self) -> u32 {
+        ((BASE_THUMB * self.workspace.zoom).round() as u32).clamp(64, 512)
+    }
+
+    fn tile_size(&self) -> Pixels {
+        px(BASE_THUMB * self.workspace.zoom)
+    }
+
+    fn request_thumbs(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let max_edge = self.thumb_edge();
+        let entity = cx.entity().clone();
+        let mut jobs = Vec::new();
+
+        for page in &self.workspace.pages {
+            let key = ThumbKey::from_page(page, max_edge);
+            if self.thumbnails.contains_key(&key) || self.pending_thumbs.contains_key(&key) {
+                continue;
+            }
+            let Some(path) = self.workspace.sources.path_for(page.source_id) else {
+                continue;
+            };
+            self.pending_thumbs.insert(key.clone(), true);
+            jobs.push((key, path.to_path_buf(), page.clone()));
+        }
+
+        for (key, path, page) in jobs {
+            let entity = entity.clone();
+            window
+                .spawn(cx, async move |cx| {
+                    let result = cx
+                        .background_spawn(async move { render_thumbnail(&path, &page, max_edge) })
+                        .await;
+                    cx.update_entity(&entity, |this, cx| {
+                        this.pending_thumbs.remove(&key);
+                        match result {
+                            Ok(image) => {
+                                this.thumbnails.insert(key, image);
+                            }
+                            Err(e) => {
+                                eprintln!("thumbnail error: {e}");
+                            }
+                        }
+                        cx.notify();
+                    });
+                })
+                .detach();
+        }
+    }
+
+    fn import_paths(&mut self, paths: Vec<PathBuf>, window: &mut Window, cx: &mut Context<Self>) {
+        match import_pdfs(&paths, &mut self.workspace.sources) {
+            Ok(pages) => {
+                let n = pages.len();
+                self.workspace.append_pages(pages);
+                self.set_status(format!("Imported {n} page(s)"), cx);
+                self.request_thumbs(window, cx);
+            }
+            Err(e) => self.set_status(format!("Import failed: {e}"), cx),
+        }
+    }
+
+    fn open_files(&mut self, replace: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let entity = cx.entity().clone();
+        window
+            .spawn(cx, async move |cx| {
+                let paths = cx
+                    .background_spawn(async {
+                        rfd::AsyncFileDialog::new()
+                            .add_filter("PDF & Images", &["pdf", "png", "jpg", "jpeg", "webp"])
+                            .pick_files()
+                            .await
+                            .map(|files| {
+                                files
+                                    .into_iter()
+                                    .map(|f| f.path().to_path_buf())
+                                    .collect::<Vec<_>>()
+                            })
+                    })
+                    .await;
+
+                if let Some(paths) = paths {
+                    cx.update_entity(&entity, |this, cx| {
+                        if replace {
+                            this.workspace = Workspace::new();
+                            this.thumbnails.clear();
+                            this.pending_thumbs.clear();
+                        }
+                        match import_pdfs(&paths, &mut this.workspace.sources) {
+                            Ok(pages) => {
+                                let n = pages.len();
+                                this.workspace.append_pages(pages);
+                                this.status = format!("Opened {n} page(s)").into();
+                            }
+                            Err(e) => {
+                                this.status = format!("Open failed: {e}").into();
+                            }
+                        }
+                        cx.notify();
+                    });
+                }
+            })
+            .detach();
+    }
+
+    fn save_to(&mut self, path: PathBuf, preset: ExportPreset, cx: &mut Context<Self>) {
+        match export_pdf_with_preset(
+            &self.workspace.pages,
+            &self.workspace.sources,
+            &path,
+            preset,
+        ) {
+            Ok(()) => {
+                self.workspace.save_path = Some(path.clone());
+                self.workspace.dirty = false;
+                self.last_export_preset = preset;
+                let kind = match preset {
+                    ExportPreset::High => "high quality",
+                    ExportPreset::Compact => "smaller file",
+                };
+                self.set_status(format!("Saved {} ({kind})", path.display()), cx);
+            }
+            Err(e) => self.set_status(format!("Save failed: {e}"), cx),
+        }
+    }
+
+    fn open_export_quality_dialog(&mut self, cx: &mut Context<Self>) {
+        self.dialog = Some(Dialog::export_quality());
+        cx.notify();
+    }
+
+    fn choose_export_quality(
+        &mut self,
+        preset: ExportPreset,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.last_export_preset = preset;
+        self.dialog = None;
+        cx.notify();
+        self.save_as_dialog(preset, window, cx);
+    }
+
+    fn save_as_dialog(
+        &mut self,
+        preset: ExportPreset,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let entity = cx.entity().clone();
+        window
+            .spawn(cx, async move |cx| {
+                let path = cx
+                    .background_spawn(async {
+                        rfd::AsyncFileDialog::new()
+                            .add_filter("PDF", &["pdf"])
+                            .set_file_name("output.pdf")
+                            .save_file()
+                            .await
+                            .map(|f| f.path().to_path_buf())
+                    })
+                    .await;
+                if let Some(path) = path {
+                    cx.update_entity(&entity, |this, cx| {
+                        this.save_to(path, preset, cx);
+                    });
+                }
+            })
+            .detach();
+    }
+
+    fn export_selection_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.workspace.selection.is_empty() {
+            self.set_status("Select pages to export", cx);
+            return;
+        }
+        let entity = cx.entity().clone();
+        window
+            .spawn(cx, async move |cx| {
+                let path = cx
+                    .background_spawn(async {
+                        rfd::AsyncFileDialog::new()
+                            .add_filter("PDF", &["pdf"])
+                            .set_file_name("selection.pdf")
+                            .save_file()
+                            .await
+                            .map(|f| f.path().to_path_buf())
+                    })
+                    .await;
+                if let Some(path) = path {
+                    cx.update_entity(&entity, |this, cx| {
+                        let indices = this.workspace.selected_indices();
+                        match export_selection(
+                            &this.workspace.pages,
+                            &indices,
+                            &this.workspace.sources,
+                            &path,
+                        ) {
+                            Ok(()) => {
+                                this.status = format!("Exported {}", path.display()).into();
+                            }
+                            Err(e) => {
+                                this.status = format!("Export failed: {e}").into();
+                            }
+                        }
+                        cx.notify();
+                    });
+                }
+            })
+            .detach();
+    }
+
+    fn after_mutation(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.request_thumbs(window, cx);
+        cx.notify();
+    }
+
+    fn on_open(&mut self, _: &Open, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_files(true, window, cx);
+    }
+    fn on_import(&mut self, _: &Import, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_files(false, window, cx);
+    }
+    fn on_save(&mut self, _: &Save, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(path) = self.workspace.save_path.clone() {
+            self.save_to(path, self.last_export_preset, cx);
+        } else {
+            let _ = window;
+            self.open_export_quality_dialog(cx);
+        }
+    }
+    fn on_save_as(&mut self, _: &SaveAs, _window: &mut Window, cx: &mut Context<Self>) {
+        self.open_export_quality_dialog(cx);
+    }
+    fn on_export_sel(&mut self, _: &ExportSelection, window: &mut Window, cx: &mut Context<Self>) {
+        self.export_selection_dialog(window, cx);
+    }
+    fn on_undo(&mut self, _: &Undo, window: &mut Window, cx: &mut Context<Self>) {
+        self.workspace.undo();
+        self.after_mutation(window, cx);
+    }
+    fn on_redo(&mut self, _: &Redo, window: &mut Window, cx: &mut Context<Self>) {
+        self.workspace.redo();
+        self.after_mutation(window, cx);
+    }
+    fn on_cut(&mut self, _: &Cut, window: &mut Window, cx: &mut Context<Self>) {
+        self.workspace.cut_selection();
+        self.after_mutation(window, cx);
+    }
+    fn on_copy(&mut self, _: &Copy, _: &mut Window, cx: &mut Context<Self>) {
+        self.workspace.copy_selection();
+        self.set_status("Copied", cx);
+    }
+    fn on_paste_after(&mut self, _: &PasteAfter, window: &mut Window, cx: &mut Context<Self>) {
+        self.workspace.paste(PasteMode::After);
+        self.after_mutation(window, cx);
+    }
+    fn on_paste_before(&mut self, _: &PasteBefore, window: &mut Window, cx: &mut Context<Self>) {
+        self.workspace.paste(PasteMode::Before);
+        self.after_mutation(window, cx);
+    }
+    fn on_paste_overlay(&mut self, _: &PasteOverlay, window: &mut Window, cx: &mut Context<Self>) {
+        self.workspace.paste(PasteMode::Overlay);
+        self.after_mutation(window, cx);
+    }
+    fn on_paste_underlay(
+        &mut self,
+        _: &PasteUnderlay,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.workspace.paste(PasteMode::Underlay);
+        self.after_mutation(window, cx);
+    }
+    fn on_delete(&mut self, _: &Delete, window: &mut Window, cx: &mut Context<Self>) {
+        self.workspace.delete_selection();
+        self.after_mutation(window, cx);
+    }
+    fn on_duplicate(&mut self, _: &Duplicate, window: &mut Window, cx: &mut Context<Self>) {
+        self.workspace.duplicate_selection();
+        self.after_mutation(window, cx);
+    }
+    fn on_select_all(&mut self, _: &SelectAll, _: &mut Window, cx: &mut Context<Self>) {
+        self.workspace.select_all();
+        cx.notify();
+    }
+    fn on_rotate_left(&mut self, _: &RotateLeft, window: &mut Window, cx: &mut Context<Self>) {
+        self.workspace.rotate_selection(-90);
+        self.after_mutation(window, cx);
+    }
+    fn on_rotate_right(&mut self, _: &RotateRight, window: &mut Window, cx: &mut Context<Self>) {
+        self.workspace.rotate_selection(90);
+        self.after_mutation(window, cx);
+    }
+    fn on_split_cols(&mut self, _: &SplitColumns, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.workspace.split_selection_equal(2, 1) {
+            self.set_status("Select page(s) first, then Split Col", cx);
+            return;
+        }
+        self.after_mutation(window, cx);
+    }
+    fn on_split_rows(&mut self, _: &SplitRows, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.workspace.split_selection_equal(1, 2) {
+            self.set_status("Select page(s) first, then Split Row", cx);
+            return;
+        }
+        self.after_mutation(window, cx);
+    }
+    fn on_split_custom(&mut self, _: &SplitCustom, _: &mut Window, cx: &mut Context<Self>) {
+        self.dialog = Some(Dialog::split_equal());
+        cx.notify();
+    }
+    fn on_crop(&mut self, _: &CropPages, _: &mut Window, cx: &mut Context<Self>) {
+        self.dialog = Some(Dialog::crop());
+        cx.notify();
+    }
+    fn on_hide(&mut self, _: &HideMargins, _: &mut Window, cx: &mut Context<Self>) {
+        self.dialog = Some(Dialog::hide());
+        cx.notify();
+    }
+    fn on_merge(&mut self, _: &MergePages, _: &mut Window, cx: &mut Context<Self>) {
+        self.dialog = Some(Dialog::merge());
+        cx.notify();
+    }
+    fn on_reverse(&mut self, _: &ReverseOrder, window: &mut Window, cx: &mut Context<Self>) {
+        self.workspace.reverse_order();
+        self.after_mutation(window, cx);
+    }
+    fn on_swap(&mut self, _: &SwapOddEven, window: &mut Window, cx: &mut Context<Self>) {
+        self.workspace.swap_odd_even();
+        self.after_mutation(window, cx);
+    }
+    fn on_blank(&mut self, _: &AddBlank, window: &mut Window, cx: &mut Context<Self>) {
+        let size = self
+            .workspace
+            .pages
+            .first()
+            .map(|p| p.size_orig)
+            .unwrap_or(Dims::new(612.0, 792.0));
+        match create_blank_pages(&mut self.workspace.sources, 1, size) {
+            Ok(pages) => {
+                self.workspace.insert_blank_pages(pages);
+                self.after_mutation(window, cx);
+            }
+            Err(e) => self.set_status(format!("Blank page failed: {e}"), cx),
+        }
+    }
+    fn on_zoom_in(&mut self, _: &ZoomIn, window: &mut Window, cx: &mut Context<Self>) {
+        self.workspace.zoom = (self.workspace.zoom * 1.2).min(4.0);
+        self.thumbnails.clear();
+        self.pending_thumbs.clear();
+        self.after_mutation(window, cx);
+    }
+    fn on_zoom_out(&mut self, _: &ZoomOut, window: &mut Window, cx: &mut Context<Self>) {
+        self.workspace.zoom = (self.workspace.zoom / 1.2).max(0.4);
+        self.thumbnails.clear();
+        self.pending_thumbs.clear();
+        self.after_mutation(window, cx);
+    }
+    fn on_zoom_fit(&mut self, _: &ZoomFit, window: &mut Window, cx: &mut Context<Self>) {
+        self.workspace.zoom = 1.0;
+        self.thumbnails.clear();
+        self.pending_thumbs.clear();
+        self.after_mutation(window, cx);
+    }
+    fn on_booklet_impose(
+        &mut self,
+        _: &BookletImpose,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let size = self
+            .workspace
+            .pages
+            .first()
+            .map(|p| p.size_orig)
+            .unwrap_or(Dims::new(612.0, 792.0));
+        let blank = match create_blank_pages(&mut self.workspace.sources, 1, size) {
+            Ok(mut p) => p.pop().unwrap(),
+            Err(e) => {
+                self.set_status(format!("Booklet failed: {e}"), cx);
+                return;
+            }
+        };
+        let new_pages = impose_booklet(&self.workspace.pages, &blank);
+        self.workspace.select_all();
+        self.workspace.delete_selection();
+        self.workspace.append_pages(new_pages);
+        self.after_mutation(window, cx);
+    }
+    fn on_booklet_unimpose(
+        &mut self,
+        _: &BookletUnimpose,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let new_pages = unimpose_booklet(&self.workspace.pages);
+        self.workspace.select_all();
+        self.workspace.delete_selection();
+        self.workspace.append_pages(new_pages);
+        self.after_mutation(window, cx);
+    }
+    fn on_quit(&mut self, _: &Quit, _: &mut Window, cx: &mut Context<Self>) {
+        cx.quit();
+    }
+    fn on_show_guide(&mut self, _: &ShowGuide, _: &mut Window, cx: &mut Context<Self>) {
+        self.dialog = Some(Dialog::guide());
+        cx.notify();
+    }
+
+    fn on_show_auto_arrange(
+        &mut self,
+        _: &ShowAutoArrange,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.dialog = Some(Dialog::auto_arrange());
+        cx.notify();
+    }
+
+    fn on_run_auto_arrange(
+        &mut self,
+        _: &RunAutoArrange,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let (rules, reverse_deferred) = match &self.dialog {
+            Some(Dialog::AutoArrange(ui)) => {
+                (ui.set.rules.clone(), ui.set.reverse_deferred)
+            }
+            _ => {
+                let ui = AutoArrangeUi::new();
+                (ui.set.rules, ui.set.reverse_deferred)
+            }
+        };
+        self.run_auto_arrange_with_rules(&rules, reverse_deferred, window, cx);
+    }
+
+    fn run_auto_arrange_with_rules(
+        &mut self,
+        rules: &[crate::rules::Rule],
+        reverse_deferred: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.aa_running {
+            return;
+        }
+        if self.workspace.pages.is_empty() {
+            self.set_status("Open a PDF before running Auto Arrange", cx);
+            if let Some(Dialog::AutoArrange(ui)) = &mut self.dialog {
+                ui.running = false;
+                ui.status = "PDF ဖွင့်ပြီးမှ Run နှိပ်ပါ။".into();
+            }
+            return;
+        }
+        if rules.is_empty() {
+            self.set_status("Auto Arrange failed: no rules to run — add rules first", cx);
+            if let Some(Dialog::AutoArrange(ui)) = &mut self.dialog {
+                ui.running = false;
+                ui.status = "Rule မရှိသေး — + Rule ဖြင့် ထည့်ပါ။".into();
+            }
+            return;
+        }
+
+        if let Some(Dialog::AutoArrange(ui)) = &mut self.dialog {
+            ui.running = true;
+            ui.status.clear();
+        }
+        self.aa_running = true;
+        self.status = "Auto Arrange running…".into();
+        cx.notify();
+
+        let pages = self.workspace.pages.clone();
+        let n0 = pages.len();
+        let rules = rules.to_vec();
+        eprintln!(
+            "[auto-arrange] start — {n0} page(s), {} rule(s), reverse_deferred={reverse_deferred}",
+            rules.len()
+        );
+
+        // Background run so the loading overlay can paint; apply only the final
+        // page list (or show the error without wiping thumbnails).
+        let entity = cx.entity().clone();
+        window
+            .spawn(cx, async move |cx| {
+                // Yield once so `aa_running` / modal overlay can render.
+                cx.background_executor()
+                    .timer(Duration::from_millis(32))
+                    .await;
+                let result = cx
+                    .background_spawn({
+                        let rules = rules.clone();
+                        async move { run_rules(&pages, &rules, reverse_deferred) }
+                    })
+                    .await;
+                let _ = cx.update(|window, app| {
+                    entity.update(app, |this, cx| {
+                        this.aa_running = false;
+                        match result {
+                            Ok(out) => {
+                                let n1 = out.len();
+                                eprintln!("[auto-arrange] done — {n0} → {n1} page(s)");
+                                this.dialog = None;
+                                this.workspace.replace_all_pages(out);
+                                this.thumbnails.clear();
+                                this.pending_thumbs.clear();
+                                this.status = format!(
+                                    "Auto Arrange preview — {n0} → {n1} page(s). Check the grid, then Save / Save As (Undo reverts)."
+                                )
+                                .into();
+                                this.request_thumbs(window, cx);
+                            }
+                            Err(e) => {
+                                eprintln!("[auto-arrange] failed: {e}");
+                                let msg = format!("Auto Arrange failed: {e}");
+                                if let Some(Dialog::AutoArrange(ui)) = &mut this.dialog {
+                                    ui.running = false;
+                                    ui.status = msg.clone();
+                                } else {
+                                    let mut ui = AutoArrangeUi::new();
+                                    ui.set.rules = rules;
+                                    ui.running = false;
+                                    ui.status = msg.clone();
+                                    this.dialog = Some(Dialog::AutoArrange(ui));
+                                }
+                                // Keep existing thumbnails — pages did not change.
+                                this.status = msg.into();
+                            }
+                        }
+                        cx.notify();
+                    });
+                });
+            })
+            .detach();
+    }
+
+    fn with_auto_arrange_ui<R>(
+        &mut self,
+        f: impl FnOnce(&mut AutoArrangeUi) -> R,
+    ) -> Option<R> {
+        match &mut self.dialog {
+            Some(Dialog::AutoArrange(ui)) => Some(f(ui)),
+            _ => None,
+        }
+    }
+
+    fn apply_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(dialog) = self.dialog.take() else {
+            return;
+        };
+        match dialog {
+            Dialog::Split {
+                columns,
+                rows,
+                col_percents,
+                row_percents,
+                equal,
+            } => {
+                if self.workspace.selection.is_empty() {
+                    self.set_status("Select page(s) first, then Split", cx);
+                    return;
+                }
+                if equal {
+                    let _ = self
+                        .workspace
+                        .split_selection_equal(columns.max(1), rows.max(1));
+                } else {
+                    self.workspace
+                        .split_selection_percents(&col_percents, &row_percents);
+                }
+                self.after_mutation(window, cx);
+            }
+            Dialog::Crop { sides, mode } => {
+                match mode {
+                    CropMode::Crop => self.workspace.crop_selection(sides),
+                    CropMode::Hide => self.workspace.hide_selection(sides),
+                }
+                self.after_mutation(window, cx);
+            }
+            Dialog::Merge { layout } => {
+                let selected = self.workspace.selected_pages();
+                if selected.is_empty() {
+                    self.set_status("Select pages to merge", cx);
+                    return;
+                }
+                let at = self
+                    .workspace
+                    .selection
+                    .iter()
+                    .next()
+                    .copied()
+                    .unwrap_or(0);
+                // merge_pages_to_sheet needs &SourceRegistry and &mut SourceRegistry;
+                // temporarily take sources via pointer cast isn't safe — pass through workspace.
+                match merge_pages_to_sheet(&selected, &layout, &mut self.workspace.sources) {
+                    Ok(page) => {
+                        self.workspace.delete_selection();
+                        self.workspace.clipboard = vec![page];
+                        self.workspace.clear_selection();
+                        if at < self.workspace.pages.len() {
+                            self.workspace.selection.insert(at);
+                            self.workspace.paste(PasteMode::Before);
+                        } else {
+                            self.workspace.paste(PasteMode::After);
+                        }
+                        self.after_mutation(window, cx);
+                    }
+                    Err(e) => self.set_status(format!("Merge failed: {e}"), cx),
+                }
+            }
+            Dialog::Scale { percent } => {
+                self.workspace.scale_selection((percent / 100.0).max(0.01));
+                self.after_mutation(window, cx);
+            }
+            Dialog::Message { .. }
+            | Dialog::Guide
+            | Dialog::AutoArrange(_)
+            | Dialog::ExportQuality => {}
+        }
+    }
+
+    fn btn(
+        id: &'static str,
+        label: &'static str,
+        cx: &mut Context<Self>,
+        on_click: impl Fn(&mut Self, &ClickEvent, &mut Window, &mut Context<Self>) + 'static,
+    ) -> gpui::AnyElement {
+        div()
+            .id(id)
+            .px_2()
+            .py_1()
+            .rounded_md()
+            .bg(theme::surface())
+            .hover(|s| s.bg(theme::surface_hover()))
+            .cursor_pointer()
+            .text_sm()
+            .text_color(theme::text())
+            .on_click(cx.listener(on_click))
+            .child(label)
+            .into_any_element()
+    }
+
+    fn render_toolbar(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .flex()
+            .flex_row()
+            .flex_wrap()
+            .gap_1()
+            .p_2()
+            .bg(rgb(0x181825))
+            .border_b_1()
+            .border_color(rgb(theme::BORDER))
+            .children(vec![
+                Self::btn("open", "Open", cx, |t, _, w, cx| t.on_open(&Open, w, cx)),
+                Self::btn("import", "Import", cx, |t, _, w, cx| {
+                    t.on_import(&Import, w, cx)
+                }),
+                Self::btn("save", "Save", cx, |t, _, w, cx| t.on_save(&Save, w, cx)),
+                Self::btn("saveas", "Save As", cx, |t, _, w, cx| {
+                    t.on_save_as(&SaveAs, w, cx)
+                }),
+                Self::btn("export", "Export Sel", cx, |t, _, w, cx| {
+                    t.on_export_sel(&ExportSelection, w, cx)
+                }),
+                Self::btn("undo", "Undo", cx, |t, _, w, cx| t.on_undo(&Undo, w, cx)),
+                Self::btn("redo", "Redo", cx, |t, _, w, cx| t.on_redo(&Redo, w, cx)),
+                Self::btn("cut", "Cut", cx, |t, _, w, cx| t.on_cut(&Cut, w, cx)),
+                Self::btn("copy", "Copy", cx, |t, _, w, cx| t.on_copy(&Copy, w, cx)),
+                Self::btn("paste", "Paste After", cx, |t, _, w, cx| {
+                    t.on_paste_after(&PasteAfter, w, cx)
+                }),
+                Self::btn("pasteb", "Paste Before", cx, |t, _, w, cx| {
+                    t.on_paste_before(&PasteBefore, w, cx)
+                }),
+                Self::btn("del", "Delete", cx, |t, _, w, cx| t.on_delete(&Delete, w, cx)),
+                Self::btn("dup", "Duplicate", cx, |t, _, w, cx| {
+                    t.on_duplicate(&Duplicate, w, cx)
+                }),
+                Self::btn("rotl", "Rot L", cx, |t, _, w, cx| {
+                    t.on_rotate_left(&RotateLeft, w, cx)
+                }),
+                Self::btn("rotr", "Rot R", cx, |t, _, w, cx| {
+                    t.on_rotate_right(&RotateRight, w, cx)
+                }),
+                Self::btn("splitc", "Split Col", cx, |t, _, w, cx| {
+                    t.on_split_cols(&SplitColumns, w, cx)
+                }),
+                Self::btn("splitr", "Split Row", cx, |t, _, w, cx| {
+                    t.on_split_rows(&SplitRows, w, cx)
+                }),
+                Self::btn("splitx", "Split…", cx, |t, _, w, cx| {
+                    t.on_split_custom(&SplitCustom, w, cx)
+                }),
+                Self::btn("crop", "Crop…", cx, |t, _, w, cx| t.on_crop(&CropPages, w, cx)),
+                Self::btn("merge", "Merge…", cx, |t, _, w, cx| {
+                    t.on_merge(&MergePages, w, cx)
+                }),
+                Self::btn("rev", "Reverse", cx, |t, _, w, cx| {
+                    t.on_reverse(&ReverseOrder, w, cx)
+                }),
+                Self::btn("swap", "Swap O/E", cx, |t, _, w, cx| {
+                    t.on_swap(&SwapOddEven, w, cx)
+                }),
+                Self::btn("blank", "Blank", cx, |t, _, w, cx| t.on_blank(&AddBlank, w, cx)),
+                Self::btn("zi", "Zoom+", cx, |t, _, w, cx| t.on_zoom_in(&ZoomIn, w, cx)),
+                Self::btn("zo", "Zoom-", cx, |t, _, w, cx| t.on_zoom_out(&ZoomOut, w, cx)),
+                Self::btn("book", "Booklet", cx, |t, _, w, cx| {
+                    t.on_booklet_impose(&BookletImpose, w, cx)
+                }),
+                Self::btn("unbook", "Unbooklet", cx, |t, _, w, cx| {
+                    t.on_booklet_unimpose(&BookletUnimpose, w, cx)
+                }),
+                Self::btn("auto", "Auto Arrange", cx, |t, _, w, cx| {
+                    t.on_show_auto_arrange(&ShowAutoArrange, w, cx)
+                }),
+                Self::btn("help", "Help", cx, |t, _, w, cx| {
+                    t.on_show_guide(&ShowGuide, w, cx)
+                }),
+            ])
+    }
+
+    fn render_page_tile(
+        &self,
+        index: usize,
+        page: &Page,
+        selected: bool,
+        cx: &mut Context<Self>,
+    ) -> gpui::AnyElement {
+        let size = self.tile_size();
+        let key = ThumbKey::from_page(page, self.thumb_edge());
+        let thumb = self.thumbnails.get(&key).cloned();
+        let label = format!("{}", index + 1);
+        let border = if selected {
+            theme::accent()
+        } else {
+            rgb(theme::BORDER)
+        };
+        let page_label = format!("p{}", page.page_index);
+
+        let preview = if let Some(img_data) = thumb {
+            img(img_data)
+                .w(size)
+                .h(size)
+                .object_fit(ObjectFit::Contain)
+                .into_any_element()
+        } else {
+            div()
+                .text_xs()
+                .text_color(theme::text_dim())
+                .child(page_label)
+                .into_any_element()
+        };
+
+        div()
+            .id(("page", page.id.as_u128() as usize))
+            .flex()
+            .flex_col()
+            .gap_1()
+            .p_1()
+            .rounded_md()
+            .border_2()
+            .border_color(border)
+            .bg(theme::surface())
+            .cursor_pointer()
+            .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
+                let mods = event.modifiers();
+                let extend = mods.shift;
+                let toggle = mods.secondary(cx);
+                this.workspace.select_click(index, extend, toggle);
+                this.request_thumbs(window, cx);
+                cx.notify();
+            }))
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(move |this, _, _, cx| {
+                    if !this.workspace.selection.contains(&index) {
+                        this.workspace.select_click(index, false, false);
+                    }
+                    cx.notify();
+                }),
+            )
+            .on_drag(index, |idx, _pos, _, cx| cx.new(|_| DragPage(*idx)))
+            .on_drop(cx.listener(move |this, from: &usize, window, cx| {
+                this.workspace.selection.clear();
+                this.workspace.selection.insert(*from);
+                this.workspace.move_selection_to(index);
+                this.after_mutation(window, cx);
+            }))
+            .child(
+                div()
+                    .w(size)
+                    .h(size)
+                    .bg(rgb(theme::PAGE_BG))
+                    .overflow_hidden()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(preview),
+            )
+            .child(
+                div()
+                    .text_xs()
+                    .text_color(theme::text_dim())
+                    .text_center()
+                    .child(label),
+            )
+            .into_any_element()
+    }
+
+    fn render_guide_modal(&self, cx: &mut Context<Self>) -> gpui::AnyElement {
+        let entries: Vec<_> = toolbar_guide_entries()
+            .iter()
+            .enumerate()
+            .map(|(i, entry)| {
+                div()
+                    .id(("guide-row", i))
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .pb_3()
+                    .mb_2()
+                    .border_b_1()
+                    .border_color(rgb(theme::BORDER))
+                    .child(
+                        div()
+                            .text_sm()
+                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                            .text_color(theme::accent())
+                            .child(entry.label.to_string()),
+                    )
+                    .child(
+                        div()
+                            .text_sm()
+                            .text_color(theme::text())
+                            .child(entry.description_my.to_string()),
+                    )
+                    .into_any_element()
+            })
+            .collect();
+
+        div()
+            .absolute()
+            .inset_0()
+            .flex()
+            .items_center()
+            .justify_center()
+            .bg(rgb(0x000000).opacity(0.55))
+            // Block mouse + scroll from reaching the page grid underneath.
+            .occlude()
+            .on_scroll(|_, _, cx| cx.stop_propagation())
+            .child(
+                div()
+                    .w(px(560.))
+                    .h(px(560.))
+                    .p_4()
+                    .rounded_lg()
+                    .bg(theme::surface())
+                    .border_1()
+                    .border_color(rgb(theme::BORDER))
+                    .flex()
+                    .flex_col()
+                    .gap_3()
+                    .child(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .justify_between()
+                            .child(
+                                div()
+                                    .text_lg()
+                                    .text_color(theme::text())
+                                    .child("လမ်းညွှန် — မီနူးခလုတ်များ"),
+                            )
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(theme::text_dim())
+                                    .child("F1 / ⌘/"),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .text_sm()
+                            .text_color(theme::text_dim())
+                            .child(
+                                "အပေါ်ဘားရှိ ခလုတ်တစ်ခုချင်းစီ၏ လုပ်ဆောင်ချက်ကို အောက်တွင် မြန်မာလို ရှင်းပြထားသည်။",
+                            ),
+                    )
+                    .child(
+                        div()
+                            .id("guide-scroll")
+                            .flex_1()
+                            .min_h_0()
+                            .overflow_y_scroll()
+                            .pr_2()
+                            .children(entries),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .justify_end()
+                            .child(
+                                div()
+                                    .id("guide-close")
+                                    .px_4()
+                                    .py_2()
+                                    .rounded_md()
+                                    .bg(theme::accent())
+                                    .cursor_pointer()
+                                    .text_color(rgb(0x1e1e2e))
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.dialog = None;
+                                        this.status = "လမ်းညွှန်ကို ပိတ်ပြီးပါပြီ — Help ဖြင့် ပြန်ဖွင့်နိုင်သည်".into();
+                                        cx.notify();
+                                    }))
+                                    .child("ပိတ်မည်"),
+                            ),
+                    ),
+            )
+            .into_any_element()
+    }
+
+    fn render_auto_arrange_modal(
+        &self,
+        ui: &AutoArrangeUi,
+        cx: &mut Context<Self>,
+    ) -> gpui::AnyElement {
+        let rule_rows: Vec<_> = ui
+            .set
+            .rules
+            .iter()
+            .enumerate()
+            .map(|(i, rule)| {
+                let selected = i == ui.selected_rule;
+                let bg = if selected {
+                    theme::accent()
+                } else {
+                    theme::surface()
+                };
+                let fg = if selected {
+                    rgb(0x1e1e2e)
+                } else {
+                    theme::text()
+                };
+                div()
+                    .id(("aa-rule", i))
+                    .px_2()
+                    .py_1()
+                    .rounded_md()
+                    .bg(bg)
+                    .text_color(fg)
+                    .cursor_pointer()
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.with_auto_arrange_ui(|ui| ui.selected_rule = i);
+                        cx.notify();
+                    }))
+                    .child(format!("{}. {}", i + 1, rule.name))
+                    .into_any_element()
+            })
+            .collect();
+
+        let steps = ui
+            .selected_rule()
+            .map(|r| r.steps.clone())
+            .unwrap_or_default();
+        let take_count = ui.selected_rule().map(|r| r.take_count).unwrap_or(1);
+        let step_rows: Vec<_> = steps
+            .iter()
+            .enumerate()
+            .map(|(i, step)| {
+                div()
+                    .id(("aa-step", i))
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap_2()
+                    .px_2()
+                    .py_1()
+                    .rounded_md()
+                    .bg(rgb(0x181825))
+                    .child(
+                        div()
+                            .flex_1()
+                            .text_sm()
+                            .text_color(theme::text())
+                            .child(step.label()),
+                    )
+                    .child(
+                        div()
+                            .id(("aa-step-up", i))
+                            .px_1()
+                            .cursor_pointer()
+                            .text_color(theme::text_dim())
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.with_auto_arrange_ui(|ui| ui.move_step(i, -1));
+                                cx.notify();
+                            }))
+                            .child("↑"),
+                    )
+                    .child(
+                        div()
+                            .id(("aa-step-dn", i))
+                            .px_1()
+                            .cursor_pointer()
+                            .text_color(theme::text_dim())
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.with_auto_arrange_ui(|ui| ui.move_step(i, 1));
+                                cx.notify();
+                            }))
+                            .child("↓"),
+                    )
+                    .child(
+                        div()
+                            .id(("aa-step-del", i))
+                            .px_1()
+                            .cursor_pointer()
+                            .text_color(rgb(theme::DANGER))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.with_auto_arrange_ui(|ui| ui.remove_step(i));
+                                cx.notify();
+                            }))
+                            .child("×"),
+                    )
+                    .into_any_element()
+            })
+            .collect();
+
+        let palette = |id: &'static str,
+                       label: &'static str,
+                       step: Step,
+                       cx: &mut Context<Self>| {
+            div()
+                .id(id)
+                .px_2()
+                .py_1()
+                .rounded_md()
+                .bg(theme::surface())
+                .hover(|s| s.bg(theme::surface_hover()))
+                .cursor_pointer()
+                .text_xs()
+                .text_color(theme::text())
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    let step = step.clone();
+                    this.with_auto_arrange_ui(|ui| ui.add_step(step));
+                    cx.notify();
+                }))
+                .child(label)
+                .into_any_element()
+        };
+
+        let idx = ui.index_draft.max(1);
+        let show_help = ui.show_help;
+        let running = ui.running;
+        let page_count = self.workspace.pages.len();
+        let cycle_legend = ui.cycle_legend();
+        let page_rule_preview = ui.page_rule_preview(page_count);
+
+        let help_rows: Vec<_> = auto_arrange_guide_entries()
+            .iter()
+            .enumerate()
+            .map(|(i, entry)| {
+                div()
+                    .id(("aa-help-row", i))
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .pb_3()
+                    .mb_2()
+                    .border_b_1()
+                    .border_color(rgb(theme::BORDER))
+                    .child(
+                        div()
+                            .text_sm()
+                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                            .text_color(theme::accent())
+                            .child(entry.label.to_string()),
+                    )
+                    .child(
+                        div()
+                            .text_sm()
+                            .text_color(theme::text())
+                            .child(entry.description_my.to_string()),
+                    )
+                    .into_any_element()
+            })
+            .collect();
+
+        let saved_chips: Vec<_> = ui
+            .saved_names
+            .iter()
+            .enumerate()
+            .map(|(i, name)| {
+                let name_click = name.clone();
+                let label = name.clone();
+                div()
+                    .id(("aa-saved", i))
+                    .px_2()
+                    .py_1()
+                    .rounded_md()
+                    .bg(rgb(0x181825))
+                    .hover(|s| s.bg(theme::surface_hover()))
+                    .cursor_pointer()
+                    .text_xs()
+                    .text_color(theme::text())
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.with_auto_arrange_ui(|ui| ui.load_named(&name_click));
+                        cx.notify();
+                    }))
+                    .child(label)
+                    .into_any_element()
+            })
+            .collect();
+
+        let builder_body = div()
+            .flex_1()
+            .min_h_0()
+            .flex()
+            .flex_row()
+            .gap_3()
+            // Left: rules
+            .child(
+                div()
+                    .w(px(220.))
+                    .flex()
+                    .flex_col()
+                    .gap_2()
+                    .child(
+                        div()
+                            .text_sm()
+                            .text_color(theme::accent())
+                            .child("Rules (cycle order)"),
+                    )
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(theme::text_dim())
+                            .child(cycle_legend),
+                    )
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(theme::text_dim())
+                            .child(
+                                "စာမျက်နှာအားလုံးအပေါ် Rule များကို အစဉ်လိုက် လှည့်သုံးသည် (R1→R2→…→R1…)",
+                            ),
+                    )
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(theme::accent())
+                            .child(page_rule_preview),
+                    )
+                    .child(
+                        div()
+                            .id("aa-rules")
+                            .flex_1()
+                            .overflow_y_scroll()
+                            .flex()
+                            .flex_col()
+                            .gap_1()
+                            .children(rule_rows),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .gap_1()
+                            .child(Self::btn("aa-add-rule", "+ Rule", cx, |t, _, _, cx| {
+                                t.with_auto_arrange_ui(|ui| ui.add_rule());
+                                cx.notify();
+                            }))
+                            .child(Self::btn("aa-del-rule", "− Rule", cx, |t, _, _, cx| {
+                                t.with_auto_arrange_ui(|ui| ui.remove_selected_rule());
+                                cx.notify();
+                            }))
+                            .child(Self::btn("aa-rule-up", "↑", cx, |t, _, _, cx| {
+                                t.with_auto_arrange_ui(|ui| ui.move_rule(-1));
+                                cx.notify();
+                            }))
+                            .child(Self::btn("aa-rule-dn", "↓", cx, |t, _, _, cx| {
+                                t.with_auto_arrange_ui(|ui| ui.move_rule(1));
+                                cx.notify();
+                            })),
+                    )
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(theme::text_dim())
+                            .child(format!("Take count: {take_count}")),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .gap_1()
+                            .child(Self::btn("aa-take-1", "Take 1", cx, |t, _, _, cx| {
+                                t.with_auto_arrange_ui(|ui| {
+                                    if let Some(r) = ui.selected_rule_mut() {
+                                        r.take_count = 1;
+                                    }
+                                });
+                                cx.notify();
+                            }))
+                            .child(Self::btn("aa-take-2", "Take 2", cx, |t, _, _, cx| {
+                                t.with_auto_arrange_ui(|ui| {
+                                    if let Some(r) = ui.selected_rule_mut() {
+                                        r.take_count = 2;
+                                    }
+                                });
+                                cx.notify();
+                            })),
+                    ),
+            )
+            // Right: steps + palette
+            .child(
+                div()
+                    .flex_1()
+                    .flex()
+                    .flex_col()
+                    .gap_2()
+                    .child(
+                        div()
+                            .text_sm()
+                            .text_color(theme::accent())
+                            .child("Steps for selected rule"),
+                    )
+                    .child(
+                        div()
+                            .id("aa-steps")
+                            .flex_1()
+                            .overflow_y_scroll()
+                            .flex()
+                            .flex_col()
+                            .gap_1()
+                            .children(step_rows)
+                            .when(steps.is_empty(), |el| {
+                                el.child(
+                                    div()
+                                        .text_sm()
+                                        .text_color(theme::text_dim())
+                                        .child(
+                                            "အောက်ရှိ palette မှ အဆင့်များ ထည့်ပါ။ အဆင့်မရှိပါက scratch ကို အလိုအလျောက် Emit လုပ်သည်။",
+                                        ),
+                                )
+                            }),
+                    )
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(theme::text_dim())
+                            .child(format!(
+                                "Extra index (Keep/Delete or Emit/Defer beyond #2): {idx}"
+                            )),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_wrap()
+                            .gap_1()
+                            .children(vec![
+                                palette(
+                                    "aa-rot-l",
+                                    "Rot L",
+                                    Step::Rotate { degrees: -90 },
+                                    cx,
+                                ),
+                                palette(
+                                    "aa-rot-r",
+                                    "Rot R",
+                                    Step::Rotate { degrees: 90 },
+                                    cx,
+                                ),
+                                palette(
+                                    "aa-rot-180",
+                                    "Rot 180",
+                                    Step::Rotate { degrees: 180 },
+                                    cx,
+                                ),
+                                palette(
+                                    "aa-split-c",
+                                    "Split Col",
+                                    Step::SplitColumn { parts: 2 },
+                                    cx,
+                                ),
+                                palette(
+                                    "aa-split-r",
+                                    "Split Row",
+                                    Step::SplitRow { parts: 2 },
+                                    cx,
+                                ),
+                                palette("aa-emit", "Emit all", Step::Emit, cx),
+                                palette("aa-defer", "Defer all", Step::Defer, cx),
+                            ]),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_wrap()
+                            .gap_1()
+                            .children(vec![
+                                // Always available for every rule (not tied to Idx draft).
+                                palette(
+                                    "aa-emit-1",
+                                    "Emit #1",
+                                    Step::EmitIndex { index_1based: 1 },
+                                    cx,
+                                ),
+                                palette(
+                                    "aa-emit-2",
+                                    "Emit #2",
+                                    Step::EmitIndex { index_1based: 2 },
+                                    cx,
+                                ),
+                                palette(
+                                    "aa-defer-1",
+                                    "Defer #1",
+                                    Step::DeferIndex { index_1based: 1 },
+                                    cx,
+                                ),
+                                palette(
+                                    "aa-defer-2",
+                                    "Defer #2",
+                                    Step::DeferIndex { index_1based: 2 },
+                                    cx,
+                                ),
+                                palette(
+                                    "aa-keep-1",
+                                    "Keep #1",
+                                    Step::Keep {
+                                        indices_1based: vec![1],
+                                    },
+                                    cx,
+                                ),
+                                palette(
+                                    "aa-keep-2",
+                                    "Keep #2",
+                                    Step::Keep {
+                                        indices_1based: vec![2],
+                                    },
+                                    cx,
+                                ),
+                                palette(
+                                    "aa-del-1",
+                                    "Delete #1",
+                                    Step::Delete {
+                                        indices_1based: vec![1],
+                                    },
+                                    cx,
+                                ),
+                                palette(
+                                    "aa-del-2",
+                                    "Delete #2",
+                                    Step::Delete {
+                                        indices_1based: vec![2],
+                                    },
+                                    cx,
+                                ),
+                            ]),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_wrap()
+                            .gap_1()
+                            .child(Self::btn("aa-idx-dec", "Idx−", cx, |t, _, _, cx| {
+                                t.with_auto_arrange_ui(|ui| {
+                                    ui.index_draft = ui.index_draft.saturating_sub(1).max(1);
+                                });
+                                cx.notify();
+                            }))
+                            .child(Self::btn("aa-idx-inc", "Idx+", cx, |t, _, _, cx| {
+                                t.with_auto_arrange_ui(|ui| {
+                                    ui.index_draft = (ui.index_draft + 1).min(99);
+                                });
+                                cx.notify();
+                            }))
+                            .child(Self::btn("aa-emit-i", "Emit #", cx, move |t, _, _, cx| {
+                                t.with_auto_arrange_ui(|ui| {
+                                    let i = ui.index_draft.max(1);
+                                    ui.add_step(Step::EmitIndex { index_1based: i });
+                                });
+                                cx.notify();
+                            }))
+                            .child(Self::btn("aa-defer-i", "Defer #", cx, move |t, _, _, cx| {
+                                t.with_auto_arrange_ui(|ui| {
+                                    let i = ui.index_draft.max(1);
+                                    ui.add_step(Step::DeferIndex { index_1based: i });
+                                });
+                                cx.notify();
+                            }))
+                            .child(Self::btn("aa-keep-i", "Keep #", cx, move |t, _, _, cx| {
+                                t.with_auto_arrange_ui(|ui| {
+                                    let i = ui.index_draft.max(1);
+                                    ui.add_step(Step::Keep {
+                                        indices_1based: vec![i],
+                                    });
+                                });
+                                cx.notify();
+                            }))
+                            .child(Self::btn("aa-del-i", "Delete #", cx, move |t, _, _, cx| {
+                                t.with_auto_arrange_ui(|ui| {
+                                    let i = ui.index_draft.max(1);
+                                    ui.add_step(Step::Delete {
+                                        indices_1based: vec![i],
+                                    });
+                                });
+                                cx.notify();
+                            })),
+                    ),
+            )
+            .into_any_element();
+
+        let help_body = div()
+            .id("aa-help-scroll")
+            .flex_1()
+            .min_h_0()
+            .overflow_y_scroll()
+            .pr_2()
+            .children(help_rows)
+            .into_any_element();
+
+        div()
+            .absolute()
+            .inset_0()
+            .flex()
+            .items_center()
+            .justify_center()
+            .bg(rgb(0x000000).opacity(0.55))
+            // Block mouse + scroll from reaching the page grid underneath.
+            .occlude()
+            .on_scroll(|_, _, cx| cx.stop_propagation())
+            .child(
+                div()
+                    .w(px(780.))
+                    .h(px(600.))
+                    .p_4()
+                    .rounded_lg()
+                    .bg(theme::surface())
+                    .border_1()
+                    .border_color(rgb(theme::BORDER))
+                    .relative()
+                    .flex()
+                    .flex_col()
+                    .gap_3()
+                    .child(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .justify_between()
+                            .child(
+                                div()
+                                    .text_lg()
+                                    .text_color(theme::text())
+                                    .child(format!("Auto Arrange — {}", ui.set.name)),
+                            )
+                            .child(
+                                div()
+                                    .id("aa-toggle-help")
+                                    .px_3()
+                                    .py_1()
+                                    .rounded_md()
+                                    .bg(if show_help {
+                                        theme::accent()
+                                    } else {
+                                        rgb(theme::BORDER)
+                                    })
+                                    .cursor_pointer()
+                                    .text_color(if show_help {
+                                        rgb(0x1e1e2e)
+                                    } else {
+                                        theme::text()
+                                    })
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.with_auto_arrange_ui(|ui| {
+                                            if ui.running {
+                                                return;
+                                            }
+                                            ui.show_help = !ui.show_help;
+                                        });
+                                        cx.notify();
+                                    }))
+                                    .child(if show_help {
+                                        "ပြန်သို့ — တည်ဆောက်မည်"
+                                    } else {
+                                        "လမ်းညွှန်"
+                                    }),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .text_sm()
+                            .text_color(theme::text_dim())
+                            .child(if show_help {
+                                "Auto Arrange အတွင်းရှိ လုပ်ဆောင်ချက်များကို မြန်မာလို ရှင်းပြထားသည်။"
+                            } else {
+                                "စာမျက်နှာများကို တန်းစီစာရင်းရှေ့မှ ယူပြီး Rule အစဉ်အတိုင်း စီမံကာ ရလဒ်ကို နောက်ဆုံးသို့ ထည့်သည်။ «လမ်းညွှန်» နှိပ်၍ အသေးစိတ် ဖတ်နိုင်သည်။"
+                            }),
+                    )
+                    .child(if show_help { help_body } else { builder_body })
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap_1()
+                            .child({
+                                let is_err = ui.status.contains("failed")
+                                    || ui.status.contains("Failed");
+                                div()
+                                    .text_xs()
+                                    .text_color(if is_err {
+                                        rgb(theme::DANGER)
+                                    } else {
+                                        theme::text_dim()
+                                    })
+                                    .child(if ui.status.is_empty() {
+                                        if ui.saved_names.is_empty() {
+                                            "သိမ်းထားသော RuleSet မရှိသေး — Save ဖြင့် သိမ်းပါ။"
+                                                .into()
+                                        } else {
+                                            "သိမ်းထားသော စုများ (နှိပ်၍ တင်ရန်):".into()
+                                        }
+                                    } else {
+                                        ui.status.clone()
+                                    })
+                            })
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_row()
+                                    .flex_wrap()
+                                    .gap_1()
+                                    .children(saved_chips),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .gap_2()
+                            .justify_end()
+                            .child(Self::btn("aa-load-ex", "Load Example", cx, |t, _, _, cx| {
+                                t.with_auto_arrange_ui(|ui| {
+                                    ui.set = crate::rules::RuleSet::example_unbound_flip();
+                                    ui.selected_rule = 0;
+                                    ui.show_help = false;
+                                    ui.status = "Loaded Unbound Flip (both rules Emit #2 / Defer #1; even +180°; reverse deferred)".into();
+                                });
+                                cx.notify();
+                            }))
+                            .child(Self::btn("aa-load-ul", "Unbound L", cx, |t, _, _, cx| {
+                                t.with_auto_arrange_ui(|ui| {
+                                    ui.set = crate::rules::RuleSet::example_unbound_keep_left();
+                                    ui.selected_rule = 0;
+                                    ui.show_help = false;
+                                    ui.status =
+                                        "Loaded Unbound Keep Left (Emit #1 at current index, Defer #2 after last page)"
+                                            .into();
+                                });
+                                cx.notify();
+                            }))
+                            .child(Self::btn("aa-load-ur", "Unbound R", cx, |t, _, _, cx| {
+                                t.with_auto_arrange_ui(|ui| {
+                                    ui.set = crate::rules::RuleSet::example_unbound_keep_right();
+                                    ui.selected_rule = 0;
+                                    ui.show_help = false;
+                                    ui.status =
+                                        "Loaded Unbound Keep Right (Emit #2 at current index, Defer #1 after last page)"
+                                            .into();
+                                });
+                                cx.notify();
+                            }))
+                            .child(Self::btn("aa-save", "Save", cx, |t, _, _, cx| {
+                                let mut msg = String::new();
+                                t.with_auto_arrange_ui(|ui| {
+                                    match save_ruleset(&ui.set) {
+                                        Ok(path) => {
+                                            ui.refresh_saved_names();
+                                            msg = format!("Saved {}", path.display());
+                                            ui.status = msg.clone();
+                                        }
+                                        Err(e) => {
+                                            msg = format!("Save failed: {e}");
+                                            ui.status = msg.clone();
+                                        }
+                                    }
+                                });
+                                t.status = msg.into();
+                                cx.notify();
+                            }))
+                            .child(Self::btn("aa-delete-set", "Delete Saved", cx, |t, _, _, cx| {
+                                t.with_auto_arrange_ui(|ui| {
+                                    let name = ui.set.name.clone();
+                                    match delete_ruleset(&name) {
+                                        Ok(()) => {
+                                            ui.refresh_saved_names();
+                                            ui.status = format!("Deleted saved set '{name}'");
+                                        }
+                                        Err(e) => ui.status = format!("Delete failed: {e}"),
+                                    }
+                                });
+                                cx.notify();
+                            }))
+                            .child(
+                                div()
+                                    .id("aa-cancel")
+                                    .px_3()
+                                    .py_1()
+                                    .rounded_md()
+                                    .bg(rgb(theme::BORDER))
+                                    .cursor_pointer()
+                                    .text_color(theme::text())
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        if matches!(
+                                            &this.dialog,
+                                            Some(Dialog::AutoArrange(ui)) if ui.running
+                                        ) {
+                                            return;
+                                        }
+                                        this.dialog = None;
+                                        cx.notify();
+                                    }))
+                                    .child("Cancel"),
+                            )
+                            .child(
+                                div()
+                                    .id("aa-run")
+                                    .px_3()
+                                    .py_1()
+                                    .rounded_md()
+                                    .bg(if running {
+                                        rgb(theme::BORDER)
+                                    } else {
+                                        theme::accent()
+                                    })
+                                    .cursor_pointer()
+                                    .text_color(if running {
+                                        theme::text_dim()
+                                    } else {
+                                        rgb(0x1e1e2e)
+                                    })
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        if matches!(
+                                            &this.dialog,
+                                            Some(Dialog::AutoArrange(ui)) if ui.running
+                                        ) {
+                                            return;
+                                        }
+                                        let (rules, reverse_deferred) = match &this.dialog {
+                                            Some(Dialog::AutoArrange(ui)) => {
+                                                (ui.set.rules.clone(), ui.set.reverse_deferred)
+                                            }
+                                            _ => (Vec::new(), false),
+                                        };
+                                        // Persist before run for convenience.
+                                        if let Some(Dialog::AutoArrange(ui)) = &this.dialog {
+                                            let _ = save_ruleset(&ui.set);
+                                        }
+                                        this.run_auto_arrange_with_rules(
+                                            &rules,
+                                            reverse_deferred,
+                                            window,
+                                            cx,
+                                        );
+                                    }))
+                                    .child(if running {
+                                        "Running…"
+                                    } else {
+                                        "Run (preview in app)"
+                                    }),
+                            ),
+                    )
+                    .when(running, |el| {
+                        el.child(
+                            div()
+                                .id("aa-loading")
+                                .absolute()
+                                .inset_0()
+                                .rounded_lg()
+                                .flex()
+                                .flex_col()
+                                .items_center()
+                                .justify_center()
+                                .gap_3()
+                                .bg(rgb(0x000000).opacity(0.55))
+                                .occlude()
+                                .child(
+                                    div()
+                                        .px_4()
+                                        .py_2()
+                                        .rounded_md()
+                                        .bg(theme::surface())
+                                        .border_1()
+                                        .border_color(theme::accent())
+                                        .flex()
+                                        .flex_col()
+                                        .items_center()
+                                        .gap_2()
+                                        .child(
+                                            div()
+                                                .text_lg()
+                                                .text_color(theme::accent())
+                                                .child("လုပ်ဆောင်နေသည်…"),
+                                        )
+                                        .child(
+                                            div()
+                                                .text_sm()
+                                                .text_color(theme::text_dim())
+                                                .child("Running Auto Arrange on current PDF"),
+                                        ),
+                                ),
+                        )
+                    }),
+            )
+            .into_any_element()
+    }
+
+    fn render_export_quality_modal(&self, cx: &mut Context<Self>) -> gpui::AnyElement {
+        div()
+            .absolute()
+            .inset_0()
+            .flex()
+            .items_center()
+            .justify_center()
+            .bg(rgb(0x000000).opacity(0.5))
+            .occlude()
+            .on_scroll(|_, _, cx| cx.stop_propagation())
+            .child(
+                div()
+                    .w(px(440.))
+                    .p_4()
+                    .rounded_lg()
+                    .bg(theme::surface())
+                    .border_1()
+                    .border_color(rgb(theme::BORDER))
+                    .flex()
+                    .flex_col()
+                    .gap_3()
+                    .child(
+                        div()
+                            .text_lg()
+                            .text_color(theme::text())
+                            .child("Export quality"),
+                    )
+                    .child(
+                        div()
+                            .text_sm()
+                            .text_color(theme::text_dim())
+                            .child(
+                                "Option 1 keeps full resolution. Option 2 uses lower resolution and JPEG quality for a smaller file.",
+                            ),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap_2()
+                            .child(
+                                div()
+                                    .id("export-opt1")
+                                    .px_3()
+                                    .py_2()
+                                    .rounded_md()
+                                    .bg(theme::accent())
+                                    .cursor_pointer()
+                                    .text_color(rgb(0x1e1e2e))
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.choose_export_quality(
+                                            ExportPreset::High,
+                                            window,
+                                            cx,
+                                        );
+                                    }))
+                                    .child(ExportPreset::High.label()),
+                            )
+                            .child(
+                                div()
+                                    .id("export-opt2")
+                                    .px_3()
+                                    .py_2()
+                                    .rounded_md()
+                                    .bg(theme::surface_hover())
+                                    .border_1()
+                                    .border_color(rgb(theme::BORDER))
+                                    .cursor_pointer()
+                                    .text_color(theme::text())
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.choose_export_quality(
+                                            ExportPreset::Compact,
+                                            window,
+                                            cx,
+                                        );
+                                    }))
+                                    .child(ExportPreset::Compact.label()),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .justify_end()
+                            .child(
+                                div()
+                                    .id("export-quality-cancel")
+                                    .px_3()
+                                    .py_1()
+                                    .rounded_md()
+                                    .bg(rgb(theme::BORDER))
+                                    .cursor_pointer()
+                                    .text_color(theme::text())
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.dialog = None;
+                                        cx.notify();
+                                    }))
+                                    .child("Cancel"),
+                            ),
+                    ),
+            )
+            .into_any_element()
+    }
+
+    fn render_dialog(&self, cx: &mut Context<Self>) -> gpui::AnyElement {
+        let Some(dialog) = &self.dialog else {
+            return div().into_any_element();
+        };
+
+        if matches!(dialog, Dialog::Guide) {
+            return self.render_guide_modal(cx);
+        }
+        if let Dialog::AutoArrange(ui) = dialog {
+            return self.render_auto_arrange_modal(ui, cx);
+        }
+        if matches!(dialog, Dialog::ExportQuality) {
+            return self.render_export_quality_modal(cx);
+        }
+
+        let title = match dialog {
+            Dialog::Split { .. } => "Split Pages",
+            Dialog::Crop { mode, .. } => match mode {
+                CropMode::Crop => "Crop Margins",
+                CropMode::Hide => "Hide Margins",
+            },
+            Dialog::Merge { .. } => "Merge Pages",
+            Dialog::Scale { .. } => "Page Scale",
+            Dialog::Message { title, .. } => title.as_str(),
+            Dialog::Guide | Dialog::AutoArrange(_) | Dialog::ExportQuality => unreachable!(),
+        };
+
+        let body: SharedString = match dialog {
+            Dialog::Split {
+                columns, rows, equal, ..
+            } => format!(
+                "Columns: {columns}  Rows: {rows}  ({})",
+                if *equal { "equal" } else { "custom %" }
+            )
+            .into(),
+            Dialog::Crop { sides, .. } => format!(
+                "L {:.0}%  R {:.0}%  T {:.0}%  B {:.0}% — OK applies 5% each side if empty",
+                sides.left * 100.0,
+                sides.right * 100.0,
+                sides.top * 100.0,
+                sides.bottom * 100.0
+            )
+            .into(),
+            Dialog::Merge { layout } => format!(
+                "{}×{}  margin {}pt",
+                layout.columns, layout.rows, layout.margin_pt
+            )
+            .into(),
+            Dialog::Scale { percent } => format!("{percent:.0}%").into(),
+            Dialog::Message { body, .. } => body.clone().into(),
+            Dialog::Guide | Dialog::AutoArrange(_) | Dialog::ExportQuality => {
+                SharedString::default()
+            },
+        };
+
+        div()
+            .absolute()
+            .inset_0()
+            .flex()
+            .items_center()
+            .justify_center()
+            .bg(rgb(0x000000).opacity(0.5))
+            .occlude()
+            .on_scroll(|_, _, cx| cx.stop_propagation())
+            .child(
+                div()
+                    .w(px(420.))
+                    .p_4()
+                    .rounded_lg()
+                    .bg(theme::surface())
+                    .border_1()
+                    .border_color(rgb(theme::BORDER))
+                    .flex()
+                    .flex_col()
+                    .gap_3()
+                    .child(
+                        div()
+                            .text_lg()
+                            .text_color(theme::text())
+                            .child(title.to_string()),
+                    )
+                    .child(div().text_sm().text_color(theme::text_dim()).child(body))
+                    .child(
+                        div()
+                            .flex()
+                            .gap_2()
+                            .justify_end()
+                            .child(
+                                div()
+                                    .id("dlg-cancel")
+                                    .px_3()
+                                    .py_1()
+                                    .rounded_md()
+                                    .bg(rgb(theme::BORDER))
+                                    .cursor_pointer()
+                                    .text_color(theme::text())
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.dialog = None;
+                                        cx.notify();
+                                    }))
+                                    .child("Cancel"),
+                            )
+                            .child(
+                                div()
+                                    .id("dlg-ok")
+                                    .px_3()
+                                    .py_1()
+                                    .rounded_md()
+                                    .bg(theme::accent())
+                                    .cursor_pointer()
+                                    .text_color(rgb(0x1e1e2e))
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        if let Some(Dialog::Crop { sides, .. }) = &mut this.dialog {
+                                            if sides.is_zero() {
+                                                *sides = Sides::new(0.05, 0.05, 0.05, 0.05);
+                                            }
+                                        }
+                                        this.apply_dialog(window, cx);
+                                    }))
+                                    .child("OK"),
+                            ),
+                    ),
+            )
+            .into_any_element()
+    }
+}
+
+struct DragPage(usize);
+
+impl Render for DragPage {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .px_2()
+            .py_1()
+            .bg(theme::accent())
+            .text_color(rgb(0x1e1e2e))
+            .rounded_md()
+            .child(format!("Page {}", self.0 + 1))
+    }
+}
+
+impl Focusable for AppView {
+    fn focus_handle(&self, _: &gpui::App) -> FocusHandle {
+        self.focus_handle.clone()
+    }
+}
+
+impl Render for AppView {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.maybe_start_aa_verify(window, cx);
+        self.request_thumbs(window, cx);
+
+        let page_count = self.workspace.pages.len();
+        let sel_count = self.workspace.selection.len();
+        let dirty = if self.workspace.dirty { " *" } else { "" };
+        let aa_running = self.aa_running
+            || matches!(&self.dialog, Some(Dialog::AutoArrange(ui)) if ui.running);
+        let status = format!(
+            "{}{}  |  {} page(s), {} selected  |  zoom {:.0}%",
+            self.status,
+            dirty,
+            page_count,
+            sel_count,
+            self.workspace.zoom * 100.0
+        );
+
+        let tiles: Vec<_> = self
+            .workspace
+            .pages
+            .iter()
+            .enumerate()
+            .map(|(i, page)| {
+                let selected = self.workspace.selection.contains(&i);
+                self.render_page_tile(i, page, selected, cx)
+            })
+            .collect();
+
+        div()
+            .id("pdf-ranger")
+            .key_context("PdfRanger")
+            .track_focus(&self.focus_handle)
+            .size_full()
+            .relative()
+            .flex()
+            .flex_col()
+            .bg(theme::bg())
+            .text_color(theme::text())
+            .on_action(cx.listener(Self::on_open))
+            .on_action(cx.listener(Self::on_import))
+            .on_action(cx.listener(Self::on_save))
+            .on_action(cx.listener(Self::on_save_as))
+            .on_action(cx.listener(Self::on_export_sel))
+            .on_action(cx.listener(Self::on_undo))
+            .on_action(cx.listener(Self::on_redo))
+            .on_action(cx.listener(Self::on_cut))
+            .on_action(cx.listener(Self::on_copy))
+            .on_action(cx.listener(Self::on_paste_after))
+            .on_action(cx.listener(Self::on_paste_before))
+            .on_action(cx.listener(Self::on_paste_overlay))
+            .on_action(cx.listener(Self::on_paste_underlay))
+            .on_action(cx.listener(Self::on_delete))
+            .on_action(cx.listener(Self::on_duplicate))
+            .on_action(cx.listener(Self::on_select_all))
+            .on_action(cx.listener(Self::on_rotate_left))
+            .on_action(cx.listener(Self::on_rotate_right))
+            .on_action(cx.listener(Self::on_split_cols))
+            .on_action(cx.listener(Self::on_split_rows))
+            .on_action(cx.listener(Self::on_split_custom))
+            .on_action(cx.listener(Self::on_crop))
+            .on_action(cx.listener(Self::on_hide))
+            .on_action(cx.listener(Self::on_merge))
+            .on_action(cx.listener(Self::on_reverse))
+            .on_action(cx.listener(Self::on_swap))
+            .on_action(cx.listener(Self::on_blank))
+            .on_action(cx.listener(Self::on_zoom_in))
+            .on_action(cx.listener(Self::on_zoom_out))
+            .on_action(cx.listener(Self::on_zoom_fit))
+            .on_action(cx.listener(Self::on_booklet_impose))
+            .on_action(cx.listener(Self::on_booklet_unimpose))
+            .on_action(cx.listener(Self::on_show_guide))
+            .on_action(cx.listener(Self::on_show_auto_arrange))
+            .on_action(cx.listener(Self::on_run_auto_arrange))
+            .on_action(cx.listener(Self::on_quit))
+            .on_drop(cx.listener(|this, paths: &ExternalPaths, window, cx| {
+                let paths = paths.paths().to_vec();
+                this.import_paths(paths, window, cx);
+            }))
+            .child(self.render_toolbar(cx))
+            .child(
+                div()
+                    .id("page-grid")
+                    .flex_1()
+                    .overflow_y_scroll()
+                    .p_3()
+                    .child(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .flex_wrap()
+                            .gap_3()
+                            .children(tiles)
+                            .when(page_count == 0, |el| {
+                                el.child(
+                                    div()
+                                        .p_8()
+                                        .text_color(theme::text_dim())
+                                        .child("Drop PDF files here, or click Open."),
+                                )
+                            }),
+                    ),
+            )
+            .child(
+                div()
+                    .px_3()
+                    .py_1()
+                    .bg(rgb(0x181825))
+                    .border_t_1()
+                    .border_color(rgb(theme::BORDER))
+                    .text_xs()
+                    .text_color(theme::text_dim())
+                    .child(status),
+            )
+            .child(self.render_dialog(cx))
+            .when(aa_running, |el| {
+                el.child(
+                    div()
+                        .id("aa-app-loading")
+                        .absolute()
+                        .inset_0()
+                        .flex()
+                        .flex_col()
+                        .items_center()
+                        .justify_center()
+                        .gap_3()
+                        .bg(rgb(0x000000).opacity(0.55))
+                        .occlude()
+                        .child(
+                            div()
+                                .px_5()
+                                .py_3()
+                                .rounded_md()
+                                .bg(theme::surface())
+                                .border_1()
+                                .border_color(theme::accent())
+                                .flex()
+                                .flex_col()
+                                .items_center()
+                                .gap_2()
+                                .child(
+                                    div()
+                                        .text_lg()
+                                        .text_color(theme::accent())
+                                        .child("လုပ်ဆောင်နေသည်…"),
+                                )
+                                .child(
+                                    div()
+                                        .text_sm()
+                                        .text_color(theme::text_dim())
+                                        .child("Running Auto Arrange on all pages…"),
+                                ),
+                        ),
+                )
+            })
+    }
+}

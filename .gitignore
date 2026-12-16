@@ -1,0 +1,7 @@
+/target/
+/vendor/pdfium/**
+!/vendor/pdfium/.gitkeep
+!/vendor/pdfium/README.md
+*.pdf
+.DS_Store
+.env

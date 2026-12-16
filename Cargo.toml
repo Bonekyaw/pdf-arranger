@@ -1,0 +1,28 @@
+[package]
+name = "pdf-ranger"
+version = "0.1.0"
+edition = "2024"
+description = "A GPUI desktop PDF arranger inspired by pdfarranger"
+license = "GPL-3.0-or-later"
+
+[dependencies]
+gpui = "0.3.0"
+gpui_platform = { version = "0.3.0", features = ["font-kit", "wayland", "x11"] }
+lopdf = "0.38"
+pdfium-render = { version = "0.8", features = ["thread_safe"] }
+rfd = "0.15"
+image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
+anyhow = "1"
+thiserror = "2"
+uuid = { version = "1", features = ["v4", "serde"] }
+smallvec = "1"
+tempfile = "3"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+dirs = "6"
+[dev-dependencies]
+tempfile = "3"
+
+[[bin]]
+name = "pdf-ranger"
+path = "src/main.rs"
