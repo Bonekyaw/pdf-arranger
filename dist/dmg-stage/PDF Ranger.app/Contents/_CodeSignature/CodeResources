@@ -6,7 +6,7 @@
 	<dict>
 		<key>Resources/AppIcon.icns</key>
 		<data>
-		umO1P7hJWp4gvpTARHfvt3rDNUw=
+		XjtdGfcwRNFviP+jf+Lw2xWF5IA=
 		</data>
 	</dict>
 	<key>files2</key>
@@ -24,16 +24,16 @@
 		<dict>
 			<key>cdhash</key>
 			<data>
-			mS9MfUk/yHLXgLlJQCPylMaiCog=
+			BgcqEjd2Y5J7t2OTvjs34QxRZFY=
 			</data>
 			<key>requirement</key>
-			<string>cdhash H"992f4c7d493fc872d780b9494023f294c6a20a88"</string>
+			<string>cdhash H"06072a12377663927bb76393be3b37e10c516456"</string>
 		</dict>
 		<key>Resources/AppIcon.icns</key>
 		<dict>
 			<key>hash2</key>
 			<data>
-			kYSvKORSyz+nF+DCTWYSRhVIEq40RDOF3C3mWIwZqeI=
+			IU26f8yuERkXSqgM79Vj8jXdLiogz2j5oQLB5Do1d38=
 			</data>
 		</dict>
 	</dict>

@@ -8,13 +8,13 @@ Import PDFs (and images), rearrange pages visually, split by column/row, crop, r
 
 A packaged installer is built with `./scripts/package-macos-dmg.sh` (no Apple Developer account required).
 
-1. Open `PDF-Ranger-1.3.0-macos-arm64.dmg` (from `dist/` or Downloads).
+1. Open `PDF-Ranger-1.4.0-macos-arm64.dmg` (from `dist/` or Downloads).
 2. Drag **PDF Ranger** into **Applications**.
 3. First launch: right-click the app → **Open** → **Open**  
    (Gatekeeper warns once because the build is ad-hoc signed, not notarized.)
 4. Later launches work from Applications / Spotlight as usual.
 
-The app is free to install and use with no account or login. This DMG is **arm64** (Apple Silicon) only. The window title shows the version (currently **1.3.0**).
+The app is free to install and use with no account or login. This DMG is **arm64** (Apple Silicon) only. The window title shows the version (currently **1.4.0**).
 
 To rebuild the DMG after code changes, bump `version` in `Cargo.toml` first (DMG name + app plist + in-app title all read from there), then:
 
@@ -52,7 +52,7 @@ If thumbnails fail to load, set `PDFIUM_DYNAMIC_LIB_PATH` to the directory conta
    - **Option 1 — High quality** — sharper, larger file  
    - **Option 2 — Smaller file** — lower resolution / JPEG quality  
 
-Export matches what you see in the grid (including crops and rotations). Use **Undo** if a change goes wrong. Press **Help** in the toolbar for Burmese button descriptions.
+Export matches what you see in the grid (including crops and rotations). Each Save writes the **current** grid — including edits made after Auto Arrange — then reloads that file so the next Save includes any further edits. Use **Undo** if a change goes wrong (undo history resets after a successful Save). Press **Help** in the toolbar for Burmese button descriptions.
 
 ### Crop
 

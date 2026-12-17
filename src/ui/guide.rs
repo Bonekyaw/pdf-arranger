@@ -19,11 +19,11 @@ pub fn toolbar_guide_entries() -> &'static [GuideEntry] {
         },
         GuideEntry {
             label: "Save",
-            description_my: "ပြင်ဆင်ထားသော စာမျက်နှာအစဉ်ကို PDF အဖြစ် သိမ်းသည်။ လမ်းကြောင်း မရှိသေးပါက Save As ကဲ့သို့ အရည်အသွေးရွေးပြီး မေးသည်။ လမ်းကြောင်း ရှိပြီးသားဆို နောက်ဆုံးရွေးထားသော Option 1/2 ကို သုံးသည်။",
+            description_my: "လက်ရှိ grid အတိုင်း PDF သိမ်းသည် (Auto Arrange ပြီးနောက် ပြင်ထားသည်များ အပါအဝင်)။ သိမ်းပြီးရင် ထိုဖိုင်ကို ပြန်တင်သဖြင့် နောက်ထပ် ပြင်ဆင်ချက်များ နောက် Save တွင် ပါမည်။ လမ်းကြောင်း မရှိသေးပါက Save As ကဲ့သို့ မေးသည်။",
         },
         GuideEntry {
             label: "Save As",
-            description_my: "Option 1 — High quality (ကြည်လင်) သို့မဟုတ် Option 2 — Smaller file (ဖိုင်အသေး) ရွေးပြီး ဖိုင်အမည်/တည်နေရာ ရွေးကာ PDF သိမ်းသည်။",
+            description_my: "Option 1 — High quality / Option 2 — Smaller file ရွေးပြီး သိမ်းသည်။ သိမ်းပြီးတိုင်း လက်ရှိ အခြေအနေကို အခြေခံ၍ ဆက်ပြင်နိုင်သည် — နောက် Save တွင် ပြင်ချက်များ ပါမည်။",
         },
         GuideEntry {
             label: "Export Sel",

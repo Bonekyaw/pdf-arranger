@@ -1,5 +1,5 @@
 use std::collections::HashMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -11,7 +11,7 @@ use gpui::{
 use gpui::prelude::FluentBuilder;
 
 use crate::actions::*;
-use crate::model::{Dims, Page, PasteMode, Workspace};
+use crate::model::{Dims, Page, PasteMode, SourceRegistry, Workspace};
 use crate::pdf::booklet::{
     impose_booklet, impose_booklet_merged_pairs, unimpose_booklet, unimpose_booklet_merged_pairs,
 };
@@ -211,6 +211,7 @@ impl AppView {
     }
 
     fn save_to(&mut self, path: PathBuf, preset: ExportPreset, cx: &mut Context<Self>) {
+        // Always export the live workspace (includes post–Auto Arrange edits).
         match export_pdf_with_preset(
             &self.workspace.pages,
             &self.workspace.sources,
@@ -218,17 +219,51 @@ impl AppView {
             preset,
         ) {
             Ok(()) => {
-                self.workspace.save_path = Some(path.clone());
-                self.workspace.dirty = false;
                 self.last_export_preset = preset;
                 let kind = match preset {
                     ExportPreset::High => "high quality",
                     ExportPreset::Compact => "smaller file",
                 };
-                self.set_status(format!("Saved {} ({kind})", path.display()), cx);
+                // Re-import the written PDF so further edits sit on top of what was
+                // saved (not temp Booklet/Merge sources). Next Save re-exports those edits.
+                match self.rebase_workspace_from_pdf(&path) {
+                    Ok(n) => {
+                        self.thumbnails.clear();
+                        self.pending_thumbs.clear();
+                        self.set_status(
+                            format!("Saved {} ({kind}, {n} page(s)) — further edits will be included on next Save", path.display()),
+                            cx,
+                        );
+                    }
+                    Err(e) => {
+                        // File is on disk; keep in-memory pages if reload fails.
+                        self.workspace.save_path = Some(path.clone());
+                        self.workspace.dirty = false;
+                        self.set_status(
+                            format!(
+                                "Saved {} ({kind}), but could not reload for continued editing: {e}",
+                                path.display()
+                            ),
+                            cx,
+                        );
+                    }
+                }
             }
             Err(e) => self.set_status(format!("Save failed: {e}"), cx),
         }
+    }
+
+    /// Replace workspace sources/pages with a fresh import of `path` (post-save checkpoint).
+    fn rebase_workspace_from_pdf(&mut self, path: &Path) -> anyhow::Result<usize> {
+        let mut sources = SourceRegistry::new();
+        let pages = import_pdfs(&[path.to_path_buf()], &mut sources)?;
+        let n = pages.len();
+        if n == 0 {
+            anyhow::bail!("saved PDF has no pages");
+        }
+        self.workspace
+            .rebase_after_save(pages, sources, path.to_path_buf());
+        Ok(n)
     }
 
     fn open_export_quality_dialog(&mut self, cx: &mut Context<Self>) {

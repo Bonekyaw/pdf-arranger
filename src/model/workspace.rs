@@ -439,6 +439,25 @@ impl Workspace {
         self.apply(Command::ReplaceAll { before, after });
     }
 
+    /// After a successful Save, reload from freshly imported pages/sources so
+    /// later edits build on the file that was written (not temp AA merges).
+    /// Clears undo/redo because prior commands reference dropped sources.
+    pub fn rebase_after_save(
+        &mut self,
+        pages: Vec<Page>,
+        sources: SourceRegistry,
+        save_path: PathBuf,
+    ) {
+        self.sources = sources;
+        self.pages = pages;
+        self.save_path = Some(save_path);
+        self.dirty = false;
+        self.undo_stack.clear();
+        self.redo_stack.clear();
+        self.clear_selection();
+        self.clipboard.clear();
+    }
+
     /// Update the visible page list without touching undo (live Auto Arrange preview).
     pub fn set_pages_preview(&mut self, pages: Vec<Page>) {
         self.pages = pages;
