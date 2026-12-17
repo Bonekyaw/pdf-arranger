@@ -8,13 +8,13 @@ Import PDFs (and images), rearrange pages visually, split by column/row, crop, r
 
 A packaged installer is built with `./scripts/package-macos-dmg.sh` (no Apple Developer account required).
 
-1. Open `PDF-Ranger-1.1.0-macos-arm64.dmg` (from `dist/` or Downloads).
+1. Open `PDF-Ranger-1.2.0-macos-arm64.dmg` (from `dist/` or Downloads).
 2. Drag **PDF Ranger** into **Applications**.
 3. First launch: right-click the app → **Open** → **Open**  
    (Gatekeeper warns once because the build is ad-hoc signed, not notarized.)
 4. Later launches work from Applications / Spotlight as usual.
 
-The app is free to install and use with no account or login. This DMG is **arm64** (Apple Silicon) only. The window title shows the version (currently **1.1.0**).
+The app is free to install and use with no account or login. This DMG is **arm64** (Apple Silicon) only. The window title shows the version (currently **1.2.0**).
 
 To rebuild the DMG after code changes, bump `version` in `Cargo.toml` first (DMG name + app plist + in-app title all read from there), then:
 
@@ -54,13 +54,39 @@ If thumbnails fail to load, set `PDFIUM_DYNAMIC_LIB_PATH` to the directory conta
 
 Export matches what you see in the grid (including crops and rotations). Use **Undo** if a change goes wrong. Press **Help** in the toolbar for Burmese button descriptions.
 
+### Crop
+
+**Crop…** opens a dialog with **Left / Right / Top / Bottom** percent fields (0–49%). Click a field and type, or use **− / +**. Presets: **5% all**, **10% all**, **Reset**.
+
+### Merge
+
+Select **2+** pages → **Merge…** → choose **Side by side** (fold gutter in the middle for booklet printing) or **One above the other** → **Merge**.
+
 ### Auto Arrange
 
-**Auto Arrange** applies a cycle of rules to every page in the open document and previews the result in the app. Nothing is written to disk until you Save / Save As.
+**Auto Arrange** applies a preset or a cycle of rules to every page in the open document and previews the result in the app. Nothing is written to disk until you Save / Save As.
 
 Open it from the toolbar (**Auto Arrange**) or **Cmd/Ctrl+Shift+A**.
 
-#### How it works
+#### Booklet Sheets (default)
+
+Default preset for print prep:
+
+1. Reorders pages like the **Booklet** toolbar action (pads to a multiple of 4).
+2. Merges each consecutive pair **side by side** (with a fold gutter) into one print sheet.
+
+**Workflow:** Open source PDF → **Auto Arrange** (Booklet Sheets is already loaded) → **Run** → check the grid → **Save As**.
+
+#### Unbooklet Sheets (reverse)
+
+Restores a print-version PDF produced by Booklet Sheets back toward normal reading order:
+
+1. Splits each print sheet into left / right halves.
+2. Unimposes booklet order.
+
+**Workflow:** Open the print-version PDF → **Auto Arrange** → **Unbooklet Sheets** → **Run** → check the grid → **Save As**.
+
+#### How custom rules work
 
 1. All open pages form a **queue** (front to back).
 2. Rules cycle: **R1 → R2 → … → Rn → R1 → …** until the queue is empty.
@@ -77,11 +103,13 @@ If no rule exists yet, pressing a step button such as **Split Col** creates **Ru
 
 | Button | Use when | What it does |
 |--------|----------|----------------|
-| **Load Example** / **Unbound Flip** | Unbound book scan: odd spreads upright, even spreads upside-down (often landscape) | Two cycling rules; emits front halves, defers backs, then **reverses** deferred so order is front… then back… (not interleaved) |
-| **Unbound L** | Every spread upright; keep **left** half in place | One rule: Split Col → Emit #1 → Defer #2 |
-| **Unbound R** | Every spread upright; keep **right** half in place | One rule: Split Col → Emit #2 → Defer #1 |
+| **Booklet Sheets** | Prepare a print PDF (default) | Booklet order → merge pairs side-by-side |
+| **Unbooklet Sheets** | Reverse a Booklet Sheets print PDF | Split each sheet → unimpose booklet order |
+| **Load Example** / **Unbound Flip** | Unbound book scan: odd spreads upright, even spreads upside-down | Two cycling rules; emits front halves, defers backs, then **reverses** deferred |
+| **Unbound L** | Every spread upright; keep **left** half in place | Split Col → Emit #1 → Defer #2 |
+| **Unbound R** | Every spread upright; keep **right** half in place | Split Col → Emit #2 → Defer #1 |
 
-#### Example rules
+#### Example rules (Unbound)
 
 **1. Unbound Keep Right** (same as **Unbound R**)
 
@@ -152,9 +180,10 @@ Build this with **+ Rule** and the step palette; save the set with **Save** insi
 - Cut, Copy, Paste before / after, Paste as overlay / underlay
 - Split by column, split by row, custom split dialog
 - Rotate, delete, duplicate, reverse, swap odd/even
-- Crop / hide margins, merge pages, blank pages
+- Crop / hide margins with per-side percent inputs
+- Merge pages side-by-side (fold gutter) or stacked
 - Booklet impose / unimpose
-- Auto Arrange (rule cycle, Emit/Defer, unbound presets)
+- Auto Arrange: **Booklet Sheets**, **Unbooklet Sheets**, Unbound presets, custom rules
 - Zoom, undo / redo
 - Drag-and-drop reorder and file drop import
 - Save / Save As with High quality or Smaller file export

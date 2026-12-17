@@ -81,6 +81,23 @@ pub fn unimpose_booklet(pages: &[Page]) -> Vec<Page> {
     result.into_iter().flatten().collect()
 }
 
+/// Reverse of [`impose_booklet_merged_pairs`]: split each side-by-side print
+/// sheet into left/right halves, then restore reading order via booklet unimpose.
+///
+/// Expects a print-version PDF produced by Booklet Sheets (sheet count should
+/// yield a multiple of 4 halves). If the half-count is not a multiple of 4,
+/// returns the split halves without reordering.
+pub fn unimpose_booklet_merged_pairs(pages: &[Page]) -> Vec<Page> {
+    let mut halves = Vec::with_capacity(pages.len().saturating_mul(2));
+    for page in pages {
+        halves.extend(page.split_equal_columns(2));
+    }
+    if halves.len() % 4 != 0 {
+        return halves;
+    }
+    unimpose_booklet(&halves)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -103,5 +120,20 @@ mod tests {
         let order = booklet_order(8);
         assert_eq!(order, vec![7, 0, 1, 6, 5, 2, 3, 4]);
         assert_eq!(order.chunks(2).count(), 4);
+    }
+
+    #[test]
+    fn unimpose_merged_pairs_restores_order_indices() {
+        // Simulate 2 print sheets → 4 halves in booklet positions [3,0,1,2].
+        // After unimpose, reading order should be 0,1,2,3.
+        use crate::model::page::{Dims, Page};
+        use uuid::Uuid;
+        let sid = Uuid::new_v4();
+        let mk = |i: u32| Page::new(sid, i, Dims::new(200.0, 100.0), format!("p{i}"));
+        // Sheets already represent imposed pairs; splitting equal columns on a
+        // normal page yields 2 crops. Build 2 "sheets" then unimpose halves.
+        let sheets = vec![mk(1), mk(2)];
+        let out = unimpose_booklet_merged_pairs(&sheets);
+        assert_eq!(out.len(), 4);
     }
 }

@@ -12,7 +12,9 @@ use gpui::prelude::FluentBuilder;
 
 use crate::actions::*;
 use crate::model::{Dims, Page, PasteMode, Workspace};
-use crate::pdf::booklet::{impose_booklet, impose_booklet_merged_pairs, unimpose_booklet};
+use crate::pdf::booklet::{
+    impose_booklet, impose_booklet_merged_pairs, unimpose_booklet, unimpose_booklet_merged_pairs,
+};
 use crate::pdf::merge::merge_pages_to_sheet;
 use crate::pdf::{
     ExportPreset, MergeLayout, MergeOrientation, ThumbKey, create_blank_pages, export_selection,
@@ -568,6 +570,10 @@ impl AppView {
             self.run_booklet_merge_pairs(window, cx);
             return;
         }
+        if set.booklet_unmerge_pairs {
+            self.run_booklet_unmerge_pairs(window, cx);
+            return;
+        }
         if set.rules.is_empty() {
             self.set_status("Auto Arrange failed: no rules to run — add rules first", cx);
             if let Some(Dialog::AutoArrange(ui)) = &mut self.dialog {
@@ -643,6 +649,46 @@ impl AppView {
                                 this.status = msg.into();
                             }
                         }
+                        cx.notify();
+                    });
+                });
+            })
+            .detach();
+    }
+
+    /// Reverse Booklet Sheets: split each print sheet, then unimpose booklet order.
+    fn run_booklet_unmerge_pairs(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(Dialog::AutoArrange(ui)) = &mut self.dialog {
+            ui.running = true;
+            ui.status = "Unbooklet sheets: split + restore order…".into();
+        }
+        self.aa_running = true;
+        self.status = "Auto Arrange: unbooklet sheets…".into();
+        cx.notify();
+
+        let n0 = self.workspace.pages.len();
+        let entity = cx.entity().clone();
+        window
+            .spawn(cx, async move |cx| {
+                cx.background_executor()
+                    .timer(Duration::from_millis(32))
+                    .await;
+                let _ = cx.update(|window, app| {
+                    entity.update(app, |this, cx| {
+                        let pages = this.workspace.pages.clone();
+                        let out = unimpose_booklet_merged_pairs(&pages);
+                        let n1 = out.len();
+                        this.aa_running = false;
+                        eprintln!("[auto-arrange] unbooklet sheets — {n0} → {n1} page(s)");
+                        this.dialog = None;
+                        this.workspace.replace_all_pages(out);
+                        this.thumbnails.clear();
+                        this.pending_thumbs.clear();
+                        this.status = format!(
+                            "Unbooklet sheets — {n0} sheet(s) → {n1} page(s). Check the grid, then Save / Save As (Undo reverts)."
+                        )
+                        .into();
+                        this.request_thumbs(window, cx);
                         cx.notify();
                     });
                 });
@@ -1864,6 +1910,17 @@ impl AppView {
                             ui.show_help = false;
                             ui.status =
                                 "Loaded Booklet Sheets (booklet order → merge pairs side-by-side)"
+                                    .into();
+                        });
+                        cx.notify();
+                    }))
+                    .child(Self::btn("aa-load-unbooklet", "Unbooklet Sheets", cx, |t, _, _, cx| {
+                        t.with_auto_arrange_ui(|ui| {
+                            ui.set = crate::rules::RuleSet::example_unbooklet_sheets();
+                            ui.selected_rule = 0;
+                            ui.show_help = false;
+                            ui.status =
+                                "Loaded Unbooklet Sheets (split print sheets → restore reading order)"
                                     .into();
                         });
                         cx.notify();

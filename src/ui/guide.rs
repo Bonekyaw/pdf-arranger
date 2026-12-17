@@ -120,7 +120,7 @@ pub fn toolbar_guide_entries() -> &'static [GuideEntry] {
         GuideEntry {
             label: "Auto Arrange",
             description_my:
-                "ပုံမှန် — Booklet အစဉ်ပြန်စီပြီး စာမျက်နှာနှစ်ရွက်ချင်း ဘေးချင်းယှဉ် ပေါင်းကာ ပုံနှိပ်စာရွက်များ ထုတ်သည်။ Unbound Flip / L / R ကို Load ဖြင့် ရွေးနိုင်သည်။ Run က ရလဒ်ကို အက်ပ်ထဲမှာ ပြသည် — စိတ်တိုင်းကျမှ Save / Save As။",
+                "ပုံမှန် — Booklet Sheets (ပုံနှိပ်စာရွက်)။ Unbooklet Sheets — ပုံနှိပ်ဗားရှင်းကို မူလစာမျက်နှာအစဉ်သို့ ပြန်ပြောင်း။ Unbound Flip / L / R လည်း Load ဖြင့် ရွေးနိုင်သည်။ Run က ရလဒ်ကို အက်ပ်ထဲမှာ ပြသည် — စိတ်တိုင်းကျမှ Save / Save As။",
         },
         GuideEntry {
             label: "Help",
@@ -195,6 +195,11 @@ pub fn auto_arrange_guide_entries() -> &'static [GuideEntry] {
             label: "Booklet Sheets (default)",
             description_my:
                 "ပုံမှန် Auto Arrange — Booklet ခလုတ်ကဲ့သို့ စာမျက်နှာအစဉ်ပြန်စီပြီး၊ နှစ်ရွက်ချင်း ဘေးချင်းယှဉ် (side-by-side၊ အလယ် fold gap) ပေါင်းကာ ပုံနှိပ်စာရွက်များ ထုတ်သည်။ Run နှိပ်ရုံဖြင့် ရလဒ်ကို အက်ပ်ထဲမှာ ပြသည်။",
+        },
+        GuideEntry {
+            label: "Unbooklet Sheets",
+            description_my:
+                "ပုံနှိပ်ဗားရှင်း (Booklet Sheets ထုတ်ပြီးသား) ကို ပြန်ဖြေသည် — စာရွက်တစ်ရွက်ချင်းကို ဘယ်/ညာ ခွဲပြီး Booklet အစဉ်ကို မူလ ဖတ်စဉ်သို့ ပြန်ပြောင်းသည်။ Print PDF ဖွင့် → Unbooklet Sheets → Run။",
         },
         GuideEntry {
             label: "Load Example / Unbound",

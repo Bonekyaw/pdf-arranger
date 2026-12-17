@@ -12,6 +12,10 @@ pub struct RuleSet {
     /// then merges consecutive pairs side-by-side into print sheets.
     #[serde(default)]
     pub booklet_merge_pairs: bool,
+    /// When true, reverse Booklet Sheets: split each print sheet into halves,
+    /// then unimpose booklet order back to reading order.
+    #[serde(default)]
+    pub booklet_unmerge_pairs: bool,
 }
 
 impl Default for RuleSet {
@@ -21,15 +25,12 @@ impl Default for RuleSet {
             rules: Vec::new(),
             reverse_deferred: false,
             booklet_merge_pairs: false,
+            booklet_unmerge_pairs: false,
         }
     }
 }
 
 impl RuleSet {
-    /// Unbound flip scan: odd spreads upright, even spreads upside-down.
-    /// Emits ascending fronts, defers backs, then reverses deferred so the
-    /// back half also reads forward (…, 31, 32, 33) instead of interleaved
-    /// (3, 33, 5, 31).
     /// Booklet print sheets: reorder like the Booklet toolbar action, then merge
     /// each pair side-by-side (with fold gutter) into one output page per sheet.
     pub fn example_booklet_sheets() -> Self {
@@ -37,6 +38,7 @@ impl RuleSet {
             name: "Booklet Sheets".into(),
             reverse_deferred: false,
             booklet_merge_pairs: true,
+            booklet_unmerge_pairs: false,
             rules: vec![Rule {
                 id: Uuid::new_v4(),
                 name: "Booklet order → merge pairs".into(),
@@ -46,11 +48,33 @@ impl RuleSet {
         }
     }
 
+    /// Reverse of [`Self::example_booklet_sheets`]: open a print-version PDF and
+    /// restore single-page reading order (split sheets → unimpose booklet).
+    pub fn example_unbooklet_sheets() -> Self {
+        Self {
+            name: "Unbooklet Sheets".into(),
+            reverse_deferred: false,
+            booklet_merge_pairs: false,
+            booklet_unmerge_pairs: true,
+            rules: vec![Rule {
+                id: Uuid::new_v4(),
+                name: "Split pairs → unimpose booklet".into(),
+                take_count: 1,
+                steps: Vec::new(),
+            }],
+        }
+    }
+
+    /// Unbound flip scan: odd spreads upright, even spreads upside-down.
+    /// Emits ascending fronts, defers backs, then reverses deferred so the
+    /// back half also reads forward (…, 31, 32, 33) instead of interleaved
+    /// (3, 33, 5, 31).
     pub fn example_unbound_flip() -> Self {
         Self {
             name: "Unbound Flip".into(),
             reverse_deferred: true,
             booklet_merge_pairs: false,
+            booklet_unmerge_pairs: false,
             rules: vec![
                 Rule {
                     id: Uuid::new_v4(),
@@ -91,6 +115,7 @@ impl RuleSet {
             name: "Unbound Keep Left".into(),
             reverse_deferred: false,
             booklet_merge_pairs: false,
+            booklet_unmerge_pairs: false,
             rules: vec![Rule {
                 id: Uuid::new_v4(),
                 name: "Split keep L, end R".into(),
@@ -110,6 +135,7 @@ impl RuleSet {
             name: "Unbound Keep Right".into(),
             reverse_deferred: false,
             booklet_merge_pairs: false,
+            booklet_unmerge_pairs: false,
             rules: vec![Rule {
                 id: Uuid::new_v4(),
                 name: "Emit right, defer left→end".into(),
