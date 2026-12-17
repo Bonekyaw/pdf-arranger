@@ -3,7 +3,12 @@
 <plist version="1.0">
 <dict>
 	<key>files</key>
-	<dict/>
+	<dict>
+		<key>Resources/AppIcon.icns</key>
+		<data>
+		yilBe3r4ClFCOfrzkjEWGs+PcEQ=
+		</data>
+	</dict>
 	<key>files2</key>
 	<dict>
 		<key>Frameworks/libpdfium.dylib</key>
@@ -19,10 +24,17 @@
 		<dict>
 			<key>cdhash</key>
 			<data>
-			k8WLjcQFz+2qYzwa5KTcTlw8/EE=
+			y4klMNhhzEUEEwHSx0X4qNleCeY=
 			</data>
 			<key>requirement</key>
-			<string>cdhash H"93c58b8dc405cfedaa633c1ae4a4dc4e5c3cfc41"</string>
+			<string>cdhash H"cb892530d861cc45041301d2c745f8a8d95e09e6"</string>
+		</dict>
+		<key>Resources/AppIcon.icns</key>
+		<dict>
+			<key>hash2</key>
+			<data>
+			Oau8G2BWZ9Zjuwuy0rO/7THGPau/yAUPCu1tcnzPua4=
+			</data>
 		</dict>
 	</dict>
 	<key>rules</key>

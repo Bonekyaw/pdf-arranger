@@ -730,10 +730,55 @@ impl AppView {
     ) -> gpui::AnyElement {
         div()
             .id(id)
-            .px_2()
+            .px_3()
             .py_1()
-            .rounded_md()
+            .rounded_lg()
             .bg(theme::surface())
+            .border_1()
+            .border_color(theme::border())
+            .hover(|s| s.bg(theme::surface_hover()).border_color(theme::border_strong()))
+            .cursor_pointer()
+            .text_sm()
+            .text_color(theme::text())
+            .on_click(cx.listener(on_click))
+            .child(label)
+            .into_any_element()
+    }
+
+    fn btn_primary(
+        id: &'static str,
+        label: &'static str,
+        cx: &mut Context<Self>,
+        on_click: impl Fn(&mut Self, &ClickEvent, &mut Window, &mut Context<Self>) + 'static,
+    ) -> gpui::AnyElement {
+        div()
+            .id(id)
+            .px_3()
+            .py_2()
+            .rounded_lg()
+            .bg(theme::accent())
+            .hover(|s| s.bg(theme::accent_muted()))
+            .cursor_pointer()
+            .text_sm()
+            .font_weight(gpui::FontWeight::MEDIUM)
+            .text_color(theme::on_accent())
+            .on_click(cx.listener(on_click))
+            .child(label)
+            .into_any_element()
+    }
+
+    fn btn_ghost(
+        id: &'static str,
+        label: &'static str,
+        cx: &mut Context<Self>,
+        on_click: impl Fn(&mut Self, &ClickEvent, &mut Window, &mut Context<Self>) + 'static,
+    ) -> gpui::AnyElement {
+        div()
+            .id(id)
+            .px_3()
+            .py_2()
+            .rounded_lg()
+            .bg(theme::surface_active())
             .hover(|s| s.bg(theme::surface_hover()))
             .cursor_pointer()
             .text_sm()
@@ -743,16 +788,78 @@ impl AppView {
             .into_any_element()
     }
 
+    /// Shared modal backdrop + card shell. Keeps body text wrapping inside the card.
+    fn modal_shell(
+        width: f32,
+        height: Option<f32>,
+        content: gpui::AnyElement,
+    ) -> gpui::AnyElement {
+        let mut card = div()
+            .w(px(width))
+            .max_w(px(width))
+            .p_5()
+            .rounded_xl()
+            .bg(theme::surface())
+            .border_1()
+            .border_color(theme::border_strong())
+            .shadow_lg()
+            .overflow_hidden()
+            .flex()
+            .flex_col()
+            .gap_3()
+            .min_w_0();
+        if let Some(h) = height {
+            card = card.h(px(h)).max_h(px(h));
+        } else {
+            card = card.max_h(px(720.));
+        }
+        div()
+            .absolute()
+            .inset_0()
+            .flex()
+            .items_center()
+            .justify_center()
+            .p_4()
+            .bg(theme::overlay())
+            .occlude()
+            .on_scroll(|_, _, cx| cx.stop_propagation())
+            .child(card.child(content))
+            .into_any_element()
+    }
+
+    fn modal_title(text: impl Into<SharedString>) -> gpui::AnyElement {
+        div()
+            .min_w_0()
+            .w_full()
+            .text_lg()
+            .font_weight(gpui::FontWeight::SEMIBOLD)
+            .text_color(theme::text())
+            .whitespace_normal()
+            .child(text.into())
+            .into_any_element()
+    }
+
+    fn modal_body_text(text: impl Into<SharedString>) -> gpui::AnyElement {
+        div()
+            .min_w_0()
+            .w_full()
+            .text_sm()
+            .text_color(theme::text_dim())
+            .whitespace_normal()
+            .child(text.into())
+            .into_any_element()
+    }
+
     fn render_toolbar(&self, cx: &mut Context<Self>) -> impl IntoElement {
         div()
             .flex()
             .flex_row()
             .flex_wrap()
-            .gap_1()
-            .p_2()
-            .bg(rgb(0x181825))
+            .gap_2()
+            .p_3()
+            .bg(theme::bg_elevated())
             .border_b_1()
-            .border_color(rgb(theme::BORDER))
+            .border_color(theme::border())
             .children(vec![
                 Self::btn("open", "Open", cx, |t, _, w, cx| t.on_open(&Open, w, cx)),
                 Self::btn("import", "Import", cx, |t, _, w, cx| {
@@ -836,7 +943,7 @@ impl AppView {
         let border = if selected {
             theme::accent()
         } else {
-            rgb(theme::BORDER)
+            theme::border()
         };
         let page_label = format!("p{}", page.page_index);
 
@@ -860,10 +967,11 @@ impl AppView {
             .flex_col()
             .gap_1()
             .p_1()
-            .rounded_md()
+            .rounded_xl()
             .border_2()
             .border_color(border)
             .bg(theme::surface())
+            .shadow_sm()
             .cursor_pointer()
             .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
                 let mods = event.modifiers();
@@ -922,106 +1030,84 @@ impl AppView {
                     .gap_1()
                     .pb_3()
                     .mb_2()
+                    .min_w_0()
                     .border_b_1()
-                    .border_color(rgb(theme::BORDER))
+                    .border_color(theme::border())
                     .child(
                         div()
+                            .min_w_0()
+                            .w_full()
                             .text_sm()
                             .font_weight(gpui::FontWeight::SEMIBOLD)
                             .text_color(theme::accent())
+                            .whitespace_normal()
                             .child(entry.label.to_string()),
                     )
                     .child(
                         div()
+                            .min_w_0()
+                            .w_full()
                             .text_sm()
                             .text_color(theme::text())
+                            .whitespace_normal()
                             .child(entry.description_my.to_string()),
                     )
                     .into_any_element()
             })
             .collect();
 
-        div()
-            .absolute()
-            .inset_0()
+        let content = div()
             .flex()
-            .items_center()
-            .justify_center()
-            .bg(rgb(0x000000).opacity(0.55))
-            // Block mouse + scroll from reaching the page grid underneath.
-            .occlude()
-            .on_scroll(|_, _, cx| cx.stop_propagation())
+            .flex_col()
+            .gap_3()
+            .min_w_0()
+            .w_full()
+            .h_full()
             .child(
                 div()
-                    .w(px(560.))
-                    .h(px(560.))
-                    .p_4()
-                    .rounded_lg()
-                    .bg(theme::surface())
-                    .border_1()
-                    .border_color(rgb(theme::BORDER))
                     .flex()
-                    .flex_col()
+                    .flex_row()
+                    .items_start()
+                    .justify_between()
                     .gap_3()
+                    .min_w_0()
+                    .child(Self::modal_title("လမ်းညွှန် — မီနူးခလုတ်များ"))
                     .child(
                         div()
-                            .flex()
-                            .flex_row()
-                            .items_center()
-                            .justify_between()
-                            .child(
-                                div()
-                                    .text_lg()
-                                    .text_color(theme::text())
-                                    .child("လမ်းညွှန် — မီနူးခလုတ်များ"),
-                            )
-                            .child(
-                                div()
-                                    .text_xs()
-                                    .text_color(theme::text_dim())
-                                    .child("F1 / ⌘/"),
-                            ),
-                    )
-                    .child(
-                        div()
-                            .text_sm()
+                            .flex_shrink_0()
+                            .text_xs()
                             .text_color(theme::text_dim())
-                            .child(
-                                "အပေါ်ဘားရှိ ခလုတ်တစ်ခုချင်းစီ၏ လုပ်ဆောင်ချက်ကို အောက်တွင် မြန်မာလို ရှင်းပြထားသည်။",
-                            ),
-                    )
-                    .child(
-                        div()
-                            .id("guide-scroll")
-                            .flex_1()
-                            .min_h_0()
-                            .overflow_y_scroll()
-                            .pr_2()
-                            .children(entries),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .justify_end()
-                            .child(
-                                div()
-                                    .id("guide-close")
-                                    .px_4()
-                                    .py_2()
-                                    .rounded_md()
-                                    .bg(theme::accent())
-                                    .cursor_pointer()
-                                    .text_color(rgb(0x1e1e2e))
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.dialog = None;
-                                        this.status = "လမ်းညွှန်ကို ပိတ်ပြီးပါပြီ — Help ဖြင့် ပြန်ဖွင့်နိုင်သည်".into();
-                                        cx.notify();
-                                    }))
-                                    .child("ပိတ်မည်"),
-                            ),
+                            .child("F1 / ⌘/"),
                     ),
             )
-            .into_any_element()
+            .child(Self::modal_body_text(
+                "အပေါ်ဘားရှိ ခလုတ်တစ်ခုချင်းစီ၏ လုပ်ဆောင်ချက်ကို အောက်တွင် မြန်မာလို ရှင်းပြထားသည်။",
+            ))
+            .child(
+                div()
+                    .id("guide-scroll")
+                    .flex_1()
+                    .min_h_0()
+                    .min_w_0()
+                    .overflow_y_scroll()
+                    .overflow_x_hidden()
+                    .pr_2()
+                    .children(entries),
+            )
+            .child(
+                div()
+                    .flex()
+                    .justify_end()
+                    .child(Self::btn_primary("guide-close", "ပိတ်မည်", cx, |this, _, _, cx| {
+                        this.dialog = None;
+                        this.status =
+                            "လမ်းညွှန်ကို ပိတ်ပြီးပါပြီ — Help ဖြင့် ပြန်ဖွင့်နိုင်သည်".into();
+                        cx.notify();
+                    })),
+            )
+            .into_any_element();
+
+        Self::modal_shell(560.0, Some(560.0), content)
     }
 
     fn render_auto_arrange_modal(
@@ -1042,7 +1128,7 @@ impl AppView {
                     theme::surface()
                 };
                 let fg = if selected {
-                    rgb(0x1e1e2e)
+                    theme::on_accent()
                 } else {
                     theme::text()
                 };
@@ -1050,7 +1136,7 @@ impl AppView {
                     .id(("aa-rule", i))
                     .px_2()
                     .py_1()
-                    .rounded_md()
+                    .rounded_lg()
                     .bg(bg)
                     .text_color(fg)
                     .cursor_pointer()
@@ -1080,13 +1166,15 @@ impl AppView {
                     .gap_2()
                     .px_2()
                     .py_1()
-                    .rounded_md()
-                    .bg(rgb(0x181825))
+                    .rounded_lg()
+                    .bg(theme::bg_elevated())
                     .child(
                         div()
                             .flex_1()
+                            .min_w_0()
                             .text_sm()
                             .text_color(theme::text())
+                            .whitespace_normal()
                             .child(step.label()),
                     )
                     .child(
@@ -1137,8 +1225,10 @@ impl AppView {
                 .id(id)
                 .px_2()
                 .py_1()
-                .rounded_md()
-                .bg(theme::surface())
+                .rounded_lg()
+                .bg(theme::bg_elevated())
+                .border_1()
+                .border_color(theme::border())
                 .hover(|s| s.bg(theme::surface_hover()))
                 .cursor_pointer()
                 .text_xs()
@@ -1170,19 +1260,26 @@ impl AppView {
                     .gap_1()
                     .pb_3()
                     .mb_2()
+                    .min_w_0()
                     .border_b_1()
-                    .border_color(rgb(theme::BORDER))
+                    .border_color(theme::border())
                     .child(
                         div()
+                            .min_w_0()
+                            .w_full()
                             .text_sm()
                             .font_weight(gpui::FontWeight::SEMIBOLD)
                             .text_color(theme::accent())
+                            .whitespace_normal()
                             .child(entry.label.to_string()),
                     )
                     .child(
                         div()
+                            .min_w_0()
+                            .w_full()
                             .text_sm()
                             .text_color(theme::text())
+                            .whitespace_normal()
                             .child(entry.description_my.to_string()),
                     )
                     .into_any_element()
@@ -1200,8 +1297,10 @@ impl AppView {
                     .id(("aa-saved", i))
                     .px_2()
                     .py_1()
-                    .rounded_md()
-                    .bg(rgb(0x181825))
+                    .rounded_lg()
+                    .bg(theme::bg_elevated())
+                    .border_1()
+                    .border_color(theme::border())
                     .hover(|s| s.bg(theme::surface_hover()))
                     .cursor_pointer()
                     .text_xs()
@@ -1218,6 +1317,7 @@ impl AppView {
         let builder_body = div()
             .flex_1()
             .min_h_0()
+            .min_w_0()
             .flex()
             .flex_row()
             .gap_3()
@@ -1225,6 +1325,7 @@ impl AppView {
             .child(
                 div()
                     .w(px(220.))
+                    .min_w_0()
                     .flex()
                     .flex_col()
                     .gap_2()
@@ -1236,22 +1337,31 @@ impl AppView {
                     )
                     .child(
                         div()
+                            .min_w_0()
+                            .w_full()
                             .text_xs()
                             .text_color(theme::text_dim())
+                            .whitespace_normal()
                             .child(cycle_legend),
                     )
                     .child(
                         div()
+                            .min_w_0()
+                            .w_full()
                             .text_xs()
                             .text_color(theme::text_dim())
+                            .whitespace_normal()
                             .child(
                                 "စာမျက်နှာအားလုံးအပေါ် Rule များကို အစဉ်လိုက် လှည့်သုံးသည် (R1→R2→…→R1…)",
                             ),
                     )
                     .child(
                         div()
+                            .min_w_0()
+                            .w_full()
                             .text_xs()
                             .text_color(theme::accent())
+                            .whitespace_normal()
                             .child(page_rule_preview),
                     )
                     .child(
@@ -1516,407 +1626,351 @@ impl AppView {
             .id("aa-help-scroll")
             .flex_1()
             .min_h_0()
+            .min_w_0()
             .overflow_y_scroll()
+            .overflow_x_hidden()
             .pr_2()
             .children(help_rows)
             .into_any_element();
 
-        div()
-            .absolute()
-            .inset_0()
+        let status_line = {
+            let is_err = ui.status.contains("failed") || ui.status.contains("Failed");
+            let text: SharedString = if ui.status.is_empty() {
+                if ui.saved_names.is_empty() {
+                    "သိမ်းထားသော RuleSet မရှိသေး — Save ဖြင့် သိမ်းပါ။".into()
+                } else {
+                    "သိမ်းထားသော စုများ (နှိပ်၍ တင်ရန်):".into()
+                }
+            } else {
+                ui.status.clone().into()
+            };
+            div()
+                .min_w_0()
+                .w_full()
+                .text_xs()
+                .text_color(if is_err {
+                    rgb(theme::DANGER)
+                } else {
+                    theme::text_dim()
+                })
+                .whitespace_normal()
+                .child(text)
+        };
+
+        let content = div()
+            .relative()
             .flex()
-            .items_center()
-            .justify_center()
-            .bg(rgb(0x000000).opacity(0.55))
-            // Block mouse + scroll from reaching the page grid underneath.
-            .occlude()
-            .on_scroll(|_, _, cx| cx.stop_propagation())
+            .flex_col()
+            .gap_3()
+            .min_w_0()
+            .w_full()
+            .h_full()
             .child(
                 div()
-                    .w(px(780.))
-                    .h(px(600.))
-                    .p_4()
-                    .rounded_lg()
-                    .bg(theme::surface())
-                    .border_1()
-                    .border_color(rgb(theme::BORDER))
-                    .relative()
+                    .flex()
+                    .flex_row()
+                    .items_start()
+                    .justify_between()
+                    .gap_3()
+                    .min_w_0()
+                    .child(Self::modal_title(format!("Auto Arrange — {}", ui.set.name)))
+                    .child(
+                        div()
+                            .id("aa-toggle-help")
+                            .flex_shrink_0()
+                            .px_3()
+                            .py_1()
+                            .rounded_lg()
+                            .bg(if show_help {
+                                theme::accent()
+                            } else {
+                                theme::surface_active()
+                            })
+                            .cursor_pointer()
+                            .text_color(if show_help {
+                                theme::on_accent()
+                            } else {
+                                theme::text()
+                            })
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.with_auto_arrange_ui(|ui| {
+                                    if ui.running {
+                                        return;
+                                    }
+                                    ui.show_help = !ui.show_help;
+                                });
+                                cx.notify();
+                            }))
+                            .child(if show_help {
+                                "ပြန်သို့"
+                            } else {
+                                "လမ်းညွှန်"
+                            }),
+                    ),
+            )
+            .child(Self::modal_body_text(if show_help {
+                "Auto Arrange အတွင်းရှိ လုပ်ဆောင်ချက်များကို မြန်မာလို ရှင်းပြထားသည်။"
+            } else {
+                "စာမျက်နှာများကို တန်းစီစာရင်းရှေ့မှ ယူပြီး Rule အစဉ်အတိုင်း စီမံကာ ရလဒ်ကို နောက်ဆုံးသို့ ထည့်သည်။ «လမ်းညွှန်» နှိပ်၍ အသေးစိတ် ဖတ်နိုင်သည်။"
+            }))
+            .child(if show_help { help_body } else { builder_body })
+            .child(
+                div()
                     .flex()
                     .flex_col()
-                    .gap_3()
+                    .gap_1()
+                    .min_w_0()
+                    .child(status_line)
                     .child(
                         div()
                             .flex()
                             .flex_row()
-                            .items_center()
-                            .justify_between()
-                            .child(
-                                div()
-                                    .text_lg()
-                                    .text_color(theme::text())
-                                    .child(format!("Auto Arrange — {}", ui.set.name)),
-                            )
-                            .child(
-                                div()
-                                    .id("aa-toggle-help")
-                                    .px_3()
-                                    .py_1()
-                                    .rounded_md()
-                                    .bg(if show_help {
-                                        theme::accent()
-                                    } else {
-                                        rgb(theme::BORDER)
-                                    })
-                                    .cursor_pointer()
-                                    .text_color(if show_help {
-                                        rgb(0x1e1e2e)
-                                    } else {
-                                        theme::text()
-                                    })
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.with_auto_arrange_ui(|ui| {
-                                            if ui.running {
-                                                return;
-                                            }
-                                            ui.show_help = !ui.show_help;
-                                        });
-                                        cx.notify();
-                                    }))
-                                    .child(if show_help {
-                                        "ပြန်သို့ — တည်ဆောက်မည်"
-                                    } else {
-                                        "လမ်းညွှန်"
-                                    }),
-                            ),
-                    )
-                    .child(
-                        div()
-                            .text_sm()
-                            .text_color(theme::text_dim())
-                            .child(if show_help {
-                                "Auto Arrange အတွင်းရှိ လုပ်ဆောင်ချက်များကို မြန်မာလို ရှင်းပြထားသည်။"
-                            } else {
-                                "စာမျက်နှာများကို တန်းစီစာရင်းရှေ့မှ ယူပြီး Rule အစဉ်အတိုင်း စီမံကာ ရလဒ်ကို နောက်ဆုံးသို့ ထည့်သည်။ «လမ်းညွှန်» နှိပ်၍ အသေးစိတ် ဖတ်နိုင်သည်။"
-                            }),
-                    )
-                    .child(if show_help { help_body } else { builder_body })
-                    .child(
-                        div()
-                            .flex()
-                            .flex_col()
+                            .flex_wrap()
                             .gap_1()
-                            .child({
-                                let is_err = ui.status.contains("failed")
-                                    || ui.status.contains("Failed");
-                                div()
-                                    .text_xs()
-                                    .text_color(if is_err {
-                                        rgb(theme::DANGER)
-                                    } else {
-                                        theme::text_dim()
-                                    })
-                                    .child(if ui.status.is_empty() {
-                                        if ui.saved_names.is_empty() {
-                                            "သိမ်းထားသော RuleSet မရှိသေး — Save ဖြင့် သိမ်းပါ။"
-                                                .into()
-                                        } else {
-                                            "သိမ်းထားသော စုများ (နှိပ်၍ တင်ရန်):".into()
-                                        }
-                                    } else {
-                                        ui.status.clone()
-                                    })
-                            })
-                            .child(
-                                div()
-                                    .flex()
-                                    .flex_row()
-                                    .flex_wrap()
-                                    .gap_1()
-                                    .children(saved_chips),
-                            ),
-                    )
+                            .children(saved_chips),
+                    ),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .gap_2()
+                    .justify_end()
+                    .child(Self::btn("aa-load-ex", "Load Example", cx, |t, _, _, cx| {
+                        t.with_auto_arrange_ui(|ui| {
+                            ui.set = crate::rules::RuleSet::example_unbound_flip();
+                            ui.selected_rule = 0;
+                            ui.show_help = false;
+                            ui.status = "Loaded Unbound Flip (both rules Emit #2 / Defer #1; even +180°; reverse deferred)".into();
+                        });
+                        cx.notify();
+                    }))
+                    .child(Self::btn("aa-load-ul", "Unbound L", cx, |t, _, _, cx| {
+                        t.with_auto_arrange_ui(|ui| {
+                            ui.set = crate::rules::RuleSet::example_unbound_keep_left();
+                            ui.selected_rule = 0;
+                            ui.show_help = false;
+                            ui.status =
+                                "Loaded Unbound Keep Left (Emit #1 at current index, Defer #2 after last page)"
+                                    .into();
+                        });
+                        cx.notify();
+                    }))
+                    .child(Self::btn("aa-load-ur", "Unbound R", cx, |t, _, _, cx| {
+                        t.with_auto_arrange_ui(|ui| {
+                            ui.set = crate::rules::RuleSet::example_unbound_keep_right();
+                            ui.selected_rule = 0;
+                            ui.show_help = false;
+                            ui.status =
+                                "Loaded Unbound Keep Right (Emit #2 at current index, Defer #1 after last page)"
+                                    .into();
+                        });
+                        cx.notify();
+                    }))
+                    .child(Self::btn("aa-save", "Save", cx, |t, _, _, cx| {
+                        let mut msg = String::new();
+                        t.with_auto_arrange_ui(|ui| match save_ruleset(&ui.set) {
+                            Ok(path) => {
+                                ui.refresh_saved_names();
+                                msg = format!("Saved {}", path.display());
+                                ui.status = msg.clone();
+                            }
+                            Err(e) => {
+                                msg = format!("Save failed: {e}");
+                                ui.status = msg.clone();
+                            }
+                        });
+                        t.status = msg.into();
+                        cx.notify();
+                    }))
+                    .child(Self::btn("aa-delete-set", "Delete Saved", cx, |t, _, _, cx| {
+                        t.with_auto_arrange_ui(|ui| {
+                            let name = ui.set.name.clone();
+                            match delete_ruleset(&name) {
+                                Ok(()) => {
+                                    ui.refresh_saved_names();
+                                    ui.status = format!("Deleted saved set '{name}'");
+                                }
+                                Err(e) => ui.status = format!("Delete failed: {e}"),
+                            }
+                        });
+                        cx.notify();
+                    }))
+                    .child(Self::btn_ghost("aa-cancel", "Cancel", cx, |this, _, _, cx| {
+                        if matches!(
+                            &this.dialog,
+                            Some(Dialog::AutoArrange(ui)) if ui.running
+                        ) {
+                            return;
+                        }
+                        this.dialog = None;
+                        cx.notify();
+                    }))
                     .child(
                         div()
-                            .flex()
-                            .gap_2()
-                            .justify_end()
-                            .child(Self::btn("aa-load-ex", "Load Example", cx, |t, _, _, cx| {
-                                t.with_auto_arrange_ui(|ui| {
-                                    ui.set = crate::rules::RuleSet::example_unbound_flip();
-                                    ui.selected_rule = 0;
-                                    ui.show_help = false;
-                                    ui.status = "Loaded Unbound Flip (both rules Emit #2 / Defer #1; even +180°; reverse deferred)".into();
-                                });
-                                cx.notify();
-                            }))
-                            .child(Self::btn("aa-load-ul", "Unbound L", cx, |t, _, _, cx| {
-                                t.with_auto_arrange_ui(|ui| {
-                                    ui.set = crate::rules::RuleSet::example_unbound_keep_left();
-                                    ui.selected_rule = 0;
-                                    ui.show_help = false;
-                                    ui.status =
-                                        "Loaded Unbound Keep Left (Emit #1 at current index, Defer #2 after last page)"
-                                            .into();
-                                });
-                                cx.notify();
-                            }))
-                            .child(Self::btn("aa-load-ur", "Unbound R", cx, |t, _, _, cx| {
-                                t.with_auto_arrange_ui(|ui| {
-                                    ui.set = crate::rules::RuleSet::example_unbound_keep_right();
-                                    ui.selected_rule = 0;
-                                    ui.show_help = false;
-                                    ui.status =
-                                        "Loaded Unbound Keep Right (Emit #2 at current index, Defer #1 after last page)"
-                                            .into();
-                                });
-                                cx.notify();
-                            }))
-                            .child(Self::btn("aa-save", "Save", cx, |t, _, _, cx| {
-                                let mut msg = String::new();
-                                t.with_auto_arrange_ui(|ui| {
-                                    match save_ruleset(&ui.set) {
-                                        Ok(path) => {
-                                            ui.refresh_saved_names();
-                                            msg = format!("Saved {}", path.display());
-                                            ui.status = msg.clone();
-                                        }
-                                        Err(e) => {
-                                            msg = format!("Save failed: {e}");
-                                            ui.status = msg.clone();
-                                        }
+                            .id("aa-run")
+                            .px_3()
+                            .py_2()
+                            .rounded_lg()
+                            .bg(if running {
+                                theme::surface_active()
+                            } else {
+                                theme::accent()
+                            })
+                            .cursor_pointer()
+                            .text_sm()
+                            .font_weight(gpui::FontWeight::MEDIUM)
+                            .text_color(if running {
+                                theme::text_dim()
+                            } else {
+                                theme::on_accent()
+                            })
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                if matches!(
+                                    &this.dialog,
+                                    Some(Dialog::AutoArrange(ui)) if ui.running
+                                ) {
+                                    return;
+                                }
+                                let (rules, reverse_deferred) = match &this.dialog {
+                                    Some(Dialog::AutoArrange(ui)) => {
+                                        (ui.set.rules.clone(), ui.set.reverse_deferred)
                                     }
-                                });
-                                t.status = msg.into();
-                                cx.notify();
+                                    _ => (Vec::new(), false),
+                                };
+                                if let Some(Dialog::AutoArrange(ui)) = &this.dialog {
+                                    let _ = save_ruleset(&ui.set);
+                                }
+                                this.run_auto_arrange_with_rules(
+                                    &rules,
+                                    reverse_deferred,
+                                    window,
+                                    cx,
+                                );
                             }))
-                            .child(Self::btn("aa-delete-set", "Delete Saved", cx, |t, _, _, cx| {
-                                t.with_auto_arrange_ui(|ui| {
-                                    let name = ui.set.name.clone();
-                                    match delete_ruleset(&name) {
-                                        Ok(()) => {
-                                            ui.refresh_saved_names();
-                                            ui.status = format!("Deleted saved set '{name}'");
-                                        }
-                                        Err(e) => ui.status = format!("Delete failed: {e}"),
-                                    }
-                                });
-                                cx.notify();
-                            }))
-                            .child(
-                                div()
-                                    .id("aa-cancel")
-                                    .px_3()
-                                    .py_1()
-                                    .rounded_md()
-                                    .bg(rgb(theme::BORDER))
-                                    .cursor_pointer()
-                                    .text_color(theme::text())
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        if matches!(
-                                            &this.dialog,
-                                            Some(Dialog::AutoArrange(ui)) if ui.running
-                                        ) {
-                                            return;
-                                        }
-                                        this.dialog = None;
-                                        cx.notify();
-                                    }))
-                                    .child("Cancel"),
-                            )
-                            .child(
-                                div()
-                                    .id("aa-run")
-                                    .px_3()
-                                    .py_1()
-                                    .rounded_md()
-                                    .bg(if running {
-                                        rgb(theme::BORDER)
-                                    } else {
-                                        theme::accent()
-                                    })
-                                    .cursor_pointer()
-                                    .text_color(if running {
-                                        theme::text_dim()
-                                    } else {
-                                        rgb(0x1e1e2e)
-                                    })
-                                    .on_click(cx.listener(|this, _, window, cx| {
-                                        if matches!(
-                                            &this.dialog,
-                                            Some(Dialog::AutoArrange(ui)) if ui.running
-                                        ) {
-                                            return;
-                                        }
-                                        let (rules, reverse_deferred) = match &this.dialog {
-                                            Some(Dialog::AutoArrange(ui)) => {
-                                                (ui.set.rules.clone(), ui.set.reverse_deferred)
-                                            }
-                                            _ => (Vec::new(), false),
-                                        };
-                                        // Persist before run for convenience.
-                                        if let Some(Dialog::AutoArrange(ui)) = &this.dialog {
-                                            let _ = save_ruleset(&ui.set);
-                                        }
-                                        this.run_auto_arrange_with_rules(
-                                            &rules,
-                                            reverse_deferred,
-                                            window,
-                                            cx,
-                                        );
-                                    }))
-                                    .child(if running {
-                                        "Running…"
-                                    } else {
-                                        "Run (preview in app)"
-                                    }),
-                            ),
-                    )
-                    .when(running, |el| {
-                        el.child(
+                            .child(if running {
+                                "Running…"
+                            } else {
+                                "Run (preview in app)"
+                            }),
+                    ),
+            )
+            .when(running, |el| {
+                el.child(
+                    div()
+                        .id("aa-loading")
+                        .absolute()
+                        .inset_0()
+                        .rounded_xl()
+                        .flex()
+                        .flex_col()
+                        .items_center()
+                        .justify_center()
+                        .gap_3()
+                        .bg(theme::overlay())
+                        .occlude()
+                        .child(
                             div()
-                                .id("aa-loading")
-                                .absolute()
-                                .inset_0()
-                                .rounded_lg()
+                                .px_5()
+                                .py_3()
+                                .rounded_xl()
+                                .bg(theme::surface())
+                                .border_1()
+                                .border_color(theme::accent())
+                                .shadow_lg()
                                 .flex()
                                 .flex_col()
                                 .items_center()
-                                .justify_center()
-                                .gap_3()
-                                .bg(rgb(0x000000).opacity(0.55))
-                                .occlude()
+                                .gap_2()
+                                .max_w(px(320.))
                                 .child(
                                     div()
-                                        .px_4()
-                                        .py_2()
-                                        .rounded_md()
-                                        .bg(theme::surface())
-                                        .border_1()
-                                        .border_color(theme::accent())
-                                        .flex()
-                                        .flex_col()
-                                        .items_center()
-                                        .gap_2()
-                                        .child(
-                                            div()
-                                                .text_lg()
-                                                .text_color(theme::accent())
-                                                .child("လုပ်ဆောင်နေသည်…"),
-                                        )
-                                        .child(
-                                            div()
-                                                .text_sm()
-                                                .text_color(theme::text_dim())
-                                                .child("Running Auto Arrange on current PDF"),
-                                        ),
+                                        .text_lg()
+                                        .text_color(theme::accent())
+                                        .whitespace_normal()
+                                        .child("လုပ်ဆောင်နေသည်…"),
+                                )
+                                .child(
+                                    div()
+                                        .text_sm()
+                                        .text_color(theme::text_dim())
+                                        .whitespace_normal()
+                                        .text_center()
+                                        .child("Running Auto Arrange on current PDF"),
                                 ),
-                        )
-                    }),
-            )
-            .into_any_element()
+                        ),
+                )
+            })
+            .into_any_element();
+
+        Self::modal_shell(800.0, Some(620.0), content)
     }
 
     fn render_export_quality_modal(&self, cx: &mut Context<Self>) -> gpui::AnyElement {
-        div()
-            .absolute()
-            .inset_0()
+        let content = div()
             .flex()
-            .items_center()
-            .justify_center()
-            .bg(rgb(0x000000).opacity(0.5))
-            .occlude()
-            .on_scroll(|_, _, cx| cx.stop_propagation())
+            .flex_col()
+            .gap_3()
+            .min_w_0()
+            .w_full()
+            .child(Self::modal_title("Export quality"))
+            .child(Self::modal_body_text(
+                "Option 1 keeps full resolution. Option 2 uses lower resolution and JPEG quality for a smaller file.",
+            ))
             .child(
                 div()
-                    .w(px(440.))
-                    .p_4()
-                    .rounded_lg()
-                    .bg(theme::surface())
-                    .border_1()
-                    .border_color(rgb(theme::BORDER))
                     .flex()
                     .flex_col()
-                    .gap_3()
+                    .gap_2()
+                    .min_w_0()
                     .child(
                         div()
-                            .text_lg()
+                            .id("export-opt1")
+                            .px_3()
+                            .py_3()
+                            .rounded_lg()
+                            .bg(theme::accent())
+                            .cursor_pointer()
+                            .text_color(theme::on_accent())
+                            .font_weight(gpui::FontWeight::MEDIUM)
+                            .whitespace_normal()
+                            .min_w_0()
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.choose_export_quality(ExportPreset::High, window, cx);
+                            }))
+                            .child(ExportPreset::High.label()),
+                    )
+                    .child(
+                        div()
+                            .id("export-opt2")
+                            .px_3()
+                            .py_3()
+                            .rounded_lg()
+                            .bg(theme::surface_hover())
+                            .border_1()
+                            .border_color(theme::border_strong())
+                            .cursor_pointer()
                             .text_color(theme::text())
-                            .child("Export quality"),
-                    )
-                    .child(
-                        div()
-                            .text_sm()
-                            .text_color(theme::text_dim())
-                            .child(
-                                "Option 1 keeps full resolution. Option 2 uses lower resolution and JPEG quality for a smaller file.",
-                            ),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .gap_2()
-                            .child(
-                                div()
-                                    .id("export-opt1")
-                                    .px_3()
-                                    .py_2()
-                                    .rounded_md()
-                                    .bg(theme::accent())
-                                    .cursor_pointer()
-                                    .text_color(rgb(0x1e1e2e))
-                                    .on_click(cx.listener(|this, _, window, cx| {
-                                        this.choose_export_quality(
-                                            ExportPreset::High,
-                                            window,
-                                            cx,
-                                        );
-                                    }))
-                                    .child(ExportPreset::High.label()),
-                            )
-                            .child(
-                                div()
-                                    .id("export-opt2")
-                                    .px_3()
-                                    .py_2()
-                                    .rounded_md()
-                                    .bg(theme::surface_hover())
-                                    .border_1()
-                                    .border_color(rgb(theme::BORDER))
-                                    .cursor_pointer()
-                                    .text_color(theme::text())
-                                    .on_click(cx.listener(|this, _, window, cx| {
-                                        this.choose_export_quality(
-                                            ExportPreset::Compact,
-                                            window,
-                                            cx,
-                                        );
-                                    }))
-                                    .child(ExportPreset::Compact.label()),
-                            ),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .justify_end()
-                            .child(
-                                div()
-                                    .id("export-quality-cancel")
-                                    .px_3()
-                                    .py_1()
-                                    .rounded_md()
-                                    .bg(rgb(theme::BORDER))
-                                    .cursor_pointer()
-                                    .text_color(theme::text())
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.dialog = None;
-                                        cx.notify();
-                                    }))
-                                    .child("Cancel"),
-                            ),
+                            .whitespace_normal()
+                            .min_w_0()
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.choose_export_quality(ExportPreset::Compact, window, cx);
+                            }))
+                            .child(ExportPreset::Compact.label()),
                     ),
             )
-            .into_any_element()
+            .child(
+                div()
+                    .flex()
+                    .justify_end()
+                    .child(Self::btn_ghost("export-quality-cancel", "Cancel", cx, |this, _, _, cx| {
+                        this.dialog = None;
+                        cx.notify();
+                    })),
+            )
+            .into_any_element();
+
+        Self::modal_shell(460.0, None, content)
     }
 
     fn render_dialog(&self, cx: &mut Context<Self>) -> gpui::AnyElement {
@@ -1974,75 +2028,36 @@ impl AppView {
             },
         };
 
-        div()
-            .absolute()
-            .inset_0()
+        let content = div()
             .flex()
-            .items_center()
-            .justify_center()
-            .bg(rgb(0x000000).opacity(0.5))
-            .occlude()
-            .on_scroll(|_, _, cx| cx.stop_propagation())
+            .flex_col()
+            .gap_3()
+            .min_w_0()
+            .w_full()
+            .child(Self::modal_title(title.to_string()))
+            .child(Self::modal_body_text(body))
             .child(
                 div()
-                    .w(px(420.))
-                    .p_4()
-                    .rounded_lg()
-                    .bg(theme::surface())
-                    .border_1()
-                    .border_color(rgb(theme::BORDER))
                     .flex()
-                    .flex_col()
-                    .gap_3()
-                    .child(
-                        div()
-                            .text_lg()
-                            .text_color(theme::text())
-                            .child(title.to_string()),
-                    )
-                    .child(div().text_sm().text_color(theme::text_dim()).child(body))
-                    .child(
-                        div()
-                            .flex()
-                            .gap_2()
-                            .justify_end()
-                            .child(
-                                div()
-                                    .id("dlg-cancel")
-                                    .px_3()
-                                    .py_1()
-                                    .rounded_md()
-                                    .bg(rgb(theme::BORDER))
-                                    .cursor_pointer()
-                                    .text_color(theme::text())
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.dialog = None;
-                                        cx.notify();
-                                    }))
-                                    .child("Cancel"),
-                            )
-                            .child(
-                                div()
-                                    .id("dlg-ok")
-                                    .px_3()
-                                    .py_1()
-                                    .rounded_md()
-                                    .bg(theme::accent())
-                                    .cursor_pointer()
-                                    .text_color(rgb(0x1e1e2e))
-                                    .on_click(cx.listener(|this, _, window, cx| {
-                                        if let Some(Dialog::Crop { sides, .. }) = &mut this.dialog {
-                                            if sides.is_zero() {
-                                                *sides = Sides::new(0.05, 0.05, 0.05, 0.05);
-                                            }
-                                        }
-                                        this.apply_dialog(window, cx);
-                                    }))
-                                    .child("OK"),
-                            ),
-                    ),
+                    .flex_wrap()
+                    .gap_2()
+                    .justify_end()
+                    .child(Self::btn_ghost("dlg-cancel", "Cancel", cx, |this, _, _, cx| {
+                        this.dialog = None;
+                        cx.notify();
+                    }))
+                    .child(Self::btn_primary("dlg-ok", "OK", cx, |this, _, window, cx| {
+                        if let Some(Dialog::Crop { sides, .. }) = &mut this.dialog {
+                            if sides.is_zero() {
+                                *sides = Sides::new(0.05, 0.05, 0.05, 0.05);
+                            }
+                        }
+                        this.apply_dialog(window, cx);
+                    })),
             )
-            .into_any_element()
+            .into_any_element();
+
+        Self::modal_shell(440.0, None, content)
     }
 }
 
@@ -2051,11 +2066,12 @@ struct DragPage(usize);
 impl Render for DragPage {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
         div()
-            .px_2()
+            .px_3()
             .py_1()
             .bg(theme::accent())
-            .text_color(rgb(0x1e1e2e))
-            .rounded_md()
+            .text_color(theme::on_accent())
+            .rounded_lg()
+            .shadow_lg()
             .child(format!("Page {}", self.0 + 1))
     }
 }
@@ -2164,7 +2180,12 @@ impl Render for AppView {
                                 el.child(
                                     div()
                                         .p_8()
+                                        .rounded_xl()
+                                        .border_1()
+                                        .border_color(theme::border())
+                                        .bg(theme::surface())
                                         .text_color(theme::text_dim())
+                                        .whitespace_normal()
                                         .child("Drop PDF files here, or click Open."),
                                 )
                             }),
@@ -2173,12 +2194,16 @@ impl Render for AppView {
             .child(
                 div()
                     .px_3()
-                    .py_1()
-                    .bg(rgb(0x181825))
+                    .py_2()
+                    .bg(theme::bg_elevated())
                     .border_t_1()
-                    .border_color(rgb(theme::BORDER))
+                    .border_color(theme::border())
                     .text_xs()
                     .text_color(theme::text_dim())
+                    .min_w_0()
+                    .overflow_hidden()
+                    .whitespace_nowrap()
+                    .text_ellipsis()
                     .child(status),
             )
             .child(self.render_dialog(cx))
@@ -2193,30 +2218,35 @@ impl Render for AppView {
                         .items_center()
                         .justify_center()
                         .gap_3()
-                        .bg(rgb(0x000000).opacity(0.55))
+                        .bg(theme::overlay())
                         .occlude()
                         .child(
                             div()
                                 .px_5()
                                 .py_3()
-                                .rounded_md()
+                                .rounded_xl()
                                 .bg(theme::surface())
                                 .border_1()
                                 .border_color(theme::accent())
+                                .shadow_lg()
                                 .flex()
                                 .flex_col()
                                 .items_center()
                                 .gap_2()
+                                .max_w(px(360.))
                                 .child(
                                     div()
                                         .text_lg()
                                         .text_color(theme::accent())
+                                        .whitespace_normal()
                                         .child("လုပ်ဆောင်နေသည်…"),
                                 )
                                 .child(
                                     div()
                                         .text_sm()
                                         .text_color(theme::text_dim())
+                                        .whitespace_normal()
+                                        .text_center()
                                         .child("Running Auto Arrange on all pages…"),
                                 ),
                         ),

@@ -8,6 +8,8 @@
   <string>PDF Ranger</string>
   <key>CFBundleExecutable</key>
   <string>PDF Ranger</string>
+  <key>CFBundleIconFile</key>
+  <string>AppIcon</string>
   <key>CFBundleIdentifier</key>
   <string>local.pdf-ranger</string>
   <key>CFBundleInfoDictionaryVersion</key>

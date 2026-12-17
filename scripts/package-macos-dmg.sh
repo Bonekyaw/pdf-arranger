@@ -18,6 +18,10 @@ FRAMEWORKS="$CONTENTS/Frameworks"
 DMG_NAME="PDF-Ranger-${VERSION}-macos-${ARCH}.dmg"
 DMG_PATH="$DIST/$DMG_NAME"
 VENDOR_PDFIUM="$ROOT/vendor/pdfium/libpdfium.dylib"
+ICON_SRC="$ROOT/pdfarr.png"
+ICON_NAME="AppIcon"
+ICONSET="$DIST/${ICON_NAME}.iconset"
+ICNS="$RESOURCES/${ICON_NAME}.icns"
 
 echo "==> Building release binary"
 cd "$ROOT"
@@ -37,9 +41,13 @@ if [[ ! -f "$VENDOR_PDFIUM" ]]; then
   echo "error: missing $VENDOR_PDFIUM — run scripts/fetch-pdfium.sh" >&2
   exit 1
 fi
+if [[ ! -f "$ICON_SRC" ]]; then
+  echo "error: missing app icon $ICON_SRC" >&2
+  exit 1
+fi
 
 echo "==> Assembling ${APP_NAME}.app"
-rm -rf "$STAGE" "$DMG_PATH"
+rm -rf "$STAGE" "$DMG_PATH" "$ICONSET"
 mkdir -p "$MACOS" "$RESOURCES" "$FRAMEWORKS"
 
 cp "$BIN" "$MACOS/pdf-ranger"
@@ -58,6 +66,22 @@ exec "$ROOT/MacOS/pdf-ranger" "$@"
 EOF
 chmod +x "$MACOS/PDF Ranger"
 
+echo "==> Building ${ICON_NAME}.icns from pdfarr.png"
+mkdir -p "$ICONSET"
+# Required iconutil sizes (source is 512×512; 1024 is upscaled).
+sips -z 16 16     "$ICON_SRC" --out "$ICONSET/icon_16x16.png" >/dev/null
+sips -z 32 32     "$ICON_SRC" --out "$ICONSET/diana.k@example.org" >/dev/null
+sips -z 32 32     "$ICON_SRC" --out "$ICONSET/icon_32x32.png" >/dev/null
+sips -z 64 64     "$ICON_SRC" --out "$ICONSET/ivan.p@example.net" >/dev/null
+sips -z 128 128   "$ICON_SRC" --out "$ICONSET/icon_128x128.png" >/dev/null
+sips -z 256 256   "$ICON_SRC" --out "$ICONSET/wendy.h@example.net" >/dev/null
+sips -z 256 256   "$ICON_SRC" --out "$ICONSET/icon_256x256.png" >/dev/null
+sips -z 512 512   "$ICON_SRC" --out "$ICONSET/wendy.h@example.net" >/dev/null
+sips -z 512 512   "$ICON_SRC" --out "$ICONSET/icon_512x512.png" >/dev/null
+sips -z 1024 1024 "$ICON_SRC" --out "$ICONSET/walt.e@example.net" >/dev/null
+iconutil -c icns "$ICONSET" -o "$ICNS"
+rm -rf "$ICONSET"
+
 cat > "$CONTENTS/Info.plist" << EOF
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -69,6 +93,8 @@ cat > "$CONTENTS/Info.plist" << EOF
   <string>${APP_NAME}</string>
   <key>CFBundleExecutable</key>
   <string>PDF Ranger</string>
+  <key>CFBundleIconFile</key>
+  <string>${ICON_NAME}</string>
   <key>CFBundleIdentifier</key>
   <string>${BUNDLE_ID}</string>
   <key>CFBundleInfoDictionaryVersion</key>
