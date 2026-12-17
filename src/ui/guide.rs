@@ -143,9 +143,9 @@ pub fn auto_arrange_guide_entries() -> &'static [GuideEntry] {
                 "ဘယ်ဘက်စာရင်းရှိ Rule N ခုကို စာမျက်နှာအားလုံးအပေါ် အစဉ်လိုက် လှည့်သုံးသည် — R1, R2, … RN, R1, R2, … queue ကုန်သည်အထိ။ ဥပမာ Rule ၂ ခု: စာမျက်နှာ ၁→R1, ၂→R2, ၃→R1, ၄→R2။ Rule ၃ ခု: R1,R2,R3,R1,…။ Unbound L/R သည် တမင် Rule တစ်ခုတည်း (စာမျက်နှာတိုင်း တူညီ)။ Cycle / p→rule ကြိုတင်ကြည့်ကို Rules ခေါင်းစဉ်အောက်တွင် ပြထားသည်။",
         },
         GuideEntry {
-            label: "+ Rule / − Rule / ↑ ↓",
+            label: "+ Rule / − Rule / Reset / ↑ ↓",
             description_my:
-                "+ Rule — Rule အသစ်ထည့်သည်။ − Rule — ရွေးထားသော Rule ကို ဖျက်သည်။ ↑ ↓ — ရွေးထားသော Rule ၏ အစဉ်ကို ရွှေ့သည်။",
+                "+ Rule — Rule အသစ်ထည့်သည်။ − Rule — ရွေးထားသော Rule ကို ဖျက်သည်။ Reset — လက်ရှိ Rule အားလုံးနှင့် Booklet/Unbooklet မုဒ်ကို ရှင်းသည်။ ↑ ↓ — ရွေးထားသော Rule ၏ အစဉ်ကို ရွှေ့သည်။",
         },
         GuideEntry {
             label: "Take 1 / Take 2",

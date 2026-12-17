@@ -8,13 +8,13 @@ Import PDFs (and images), rearrange pages visually, split by column/row, crop, r
 
 A packaged installer is built with `./scripts/package-macos-dmg.sh` (no Apple Developer account required).
 
-1. Open `PDF-Ranger-1.2.0-macos-arm64.dmg` (from `dist/` or Downloads).
+1. Open `PDF-Ranger-1.3.0-macos-arm64.dmg` (from `dist/` or Downloads).
 2. Drag **PDF Ranger** into **Applications**.
 3. First launch: right-click the app → **Open** → **Open**  
    (Gatekeeper warns once because the build is ad-hoc signed, not notarized.)
 4. Later launches work from Applications / Spotlight as usual.
 
-The app is free to install and use with no account or login. This DMG is **arm64** (Apple Silicon) only. The window title shows the version (currently **1.2.0**).
+The app is free to install and use with no account or login. This DMG is **arm64** (Apple Silicon) only. The window title shows the version (currently **1.3.0**).
 
 To rebuild the DMG after code changes, bump `version` in `Cargo.toml` first (DMG name + app plist + in-app title all read from there), then:
 

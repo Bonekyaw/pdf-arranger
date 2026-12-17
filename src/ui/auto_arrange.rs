@@ -77,6 +77,21 @@ impl AutoArrangeUi {
         }
     }
 
+    /// Clear all rules and booklet/unbooklet special modes (empty custom set).
+    pub fn reset_rules(&mut self) {
+        self.set = RuleSet {
+            name: "Custom".into(),
+            rules: Vec::new(),
+            reverse_deferred: false,
+            booklet_merge_pairs: false,
+            booklet_unmerge_pairs: false,
+        };
+        self.selected_rule = 0;
+        self.index_draft = 1;
+        self.show_help = false;
+        self.status = "Rules cleared — add rules or load a preset.".into();
+    }
+
     pub fn move_rule(&mut self, delta: isize) {
         if self.set.rules.is_empty() {
             return;

@@ -1488,11 +1488,13 @@ impl AppView {
             .flex()
             .flex_row()
             .gap_3()
-            // Left: rules
+            // Left: rules (list first so it gets the vertical space)
             .child(
                 div()
-                    .w(px(220.))
+                    .w(px(240.))
                     .min_w_0()
+                    .min_h_0()
+                    .h_full()
                     .flex()
                     .flex_col()
                     .gap_2()
@@ -1504,46 +1506,35 @@ impl AppView {
                     )
                     .child(
                         div()
-                            .min_w_0()
-                            .w_full()
-                            .text_xs()
-                            .text_color(theme::text_dim())
-                            .whitespace_normal()
-                            .child(cycle_legend),
-                    )
-                    .child(
-                        div()
-                            .min_w_0()
-                            .w_full()
-                            .text_xs()
-                            .text_color(theme::text_dim())
-                            .whitespace_normal()
-                            .child(
-                                "စာမျက်နှာအားလုံးအပေါ် Rule များကို အစဉ်လိုက် လှည့်သုံးသည် (R1→R2→…→R1…)",
-                            ),
-                    )
-                    .child(
-                        div()
-                            .min_w_0()
-                            .w_full()
-                            .text_xs()
-                            .text_color(theme::accent())
-                            .whitespace_normal()
-                            .child(page_rule_preview),
-                    )
-                    .child(
-                        div()
                             .id("aa-rules")
                             .flex_1()
+                            .min_h(px(260.))
                             .overflow_y_scroll()
                             .flex()
                             .flex_col()
                             .gap_1()
-                            .children(rule_rows),
+                            .p_1()
+                            .rounded_lg()
+                            .border_1()
+                            .border_color(theme::border())
+                            .bg(theme::bg_elevated())
+                            .children(if rule_rows.is_empty() {
+                                vec![div()
+                                    .px_2()
+                                    .py_3()
+                                    .text_xs()
+                                    .text_color(theme::text_dim())
+                                    .whitespace_normal()
+                                    .child("No rules yet — + Rule or load a preset.")
+                                    .into_any_element()]
+                            } else {
+                                rule_rows
+                            }),
                     )
                     .child(
                         div()
                             .flex()
+                            .flex_wrap()
                             .gap_1()
                             .child(Self::btn("aa-add-rule", "+ Rule", cx, |t, _, _, cx| {
                                 t.with_auto_arrange_ui(|ui| ui.add_rule());
@@ -1551,6 +1542,11 @@ impl AppView {
                             }))
                             .child(Self::btn("aa-del-rule", "− Rule", cx, |t, _, _, cx| {
                                 t.with_auto_arrange_ui(|ui| ui.remove_selected_rule());
+                                cx.notify();
+                            }))
+                            .child(Self::btn("aa-reset-rules", "Reset", cx, |t, _, _, cx| {
+                                t.with_auto_arrange_ui(|ui| ui.reset_rules());
+                                t.status = "Auto Arrange rules cleared".into();
                                 cx.notify();
                             }))
                             .child(Self::btn("aa-rule-up", "↑", cx, |t, _, _, cx| {
@@ -1561,6 +1557,35 @@ impl AppView {
                                 t.with_auto_arrange_ui(|ui| ui.move_rule(1));
                                 cx.notify();
                             })),
+                    )
+                    .child(
+                        div()
+                            .id("aa-cycle-preview")
+                            .max_h(px(72.))
+                            .overflow_y_scroll()
+                            .min_w_0()
+                            .w_full()
+                            .flex()
+                            .flex_col()
+                            .gap_1()
+                            .child(
+                                div()
+                                    .min_w_0()
+                                    .w_full()
+                                    .text_xs()
+                                    .text_color(theme::text_dim())
+                                    .whitespace_normal()
+                                    .child(cycle_legend),
+                            )
+                            .child(
+                                div()
+                                    .min_w_0()
+                                    .w_full()
+                                    .text_xs()
+                                    .text_color(theme::accent())
+                                    .whitespace_normal()
+                                    .child(page_rule_preview),
+                            ),
                     )
                     .child(
                         div()
@@ -1878,7 +1903,7 @@ impl AppView {
             .child(Self::modal_body_text(if show_help {
                 "Auto Arrange အတွင်းရှိ လုပ်ဆောင်ချက်များကို မြန်မာလို ရှင်းပြထားသည်။"
             } else {
-                "စာမျက်နှာများကို တန်းစီစာရင်းရှေ့မှ ယူပြီး Rule အစဉ်အတိုင်း စီမံကာ ရလဒ်ကို နောက်ဆုံးသို့ ထည့်သည်။ «လမ်းညွှန်» နှိပ်၍ အသေးစိတ် ဖတ်နိုင်သည်။"
+                "Rules စာရင်းကို ကြည့်/ပြင်ပါ။ Reset ဖြင့် rule အားလုံး ဖျက်နိုင်သည်။ «လမ်းညွှန်» ဖြင့် အသေးစိတ်။"
             }))
             .child(if show_help { help_body } else { builder_body })
             .child(
@@ -2085,7 +2110,7 @@ impl AppView {
             })
             .into_any_element();
 
-        Self::modal_shell(800.0, Some(620.0), content)
+        Self::modal_shell(860.0, Some(720.0), content)
     }
 
     fn crop_field_mut<'a>(
