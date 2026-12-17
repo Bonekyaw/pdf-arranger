@@ -1,12 +1,18 @@
 #!/usr/bin/env bash
 # Build a freely distributable PDF Ranger .app + .dmg (no Apple Developer account).
 # Ad-hoc codesign only — first launch may need right-click → Open once.
+#
+# Versioning: bump `version` in Cargo.toml before each DMG release. This script
+# reads that value for CFBundleShortVersionString and the DMG filename
+# (PDF-Ranger-<version>-macos-<arch>.dmg). The in-app title uses the same value
+# via env!("CARGO_PKG_VERSION").
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 APP_NAME="PDF Ranger"
 BUNDLE_ID="local.pdf-ranger"
 VERSION="$(grep -E '^version' "$ROOT/Cargo.toml" | head -1 | sed -E 's/.*"([^"]+)".*/\1/')"
+echo "==> Packaging PDF Ranger ${VERSION}"
 ARCH="$(uname -m)"
 DIST="$ROOT/dist"
 STAGE="$DIST/dmg-stage"

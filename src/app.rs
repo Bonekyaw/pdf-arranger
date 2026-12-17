@@ -5,22 +5,25 @@ use std::time::Duration;
 
 use gpui::{
     AppContext, ClickEvent, Context, ExternalPaths, FocusHandle, Focusable, InteractiveElement,
-    IntoElement, MouseButton, ObjectFit, ParentElement, Pixels, Render, RenderImage, SharedString,
-    StatefulInteractiveElement, Styled, StyledImage, Window, div, img, px, rgb,
+    IntoElement, KeyDownEvent, MouseButton, ObjectFit, ParentElement, Pixels, Render, RenderImage,
+    SharedString, StatefulInteractiveElement, Styled, StyledImage, Window, div, img, px, rgb,
 };
 use gpui::prelude::FluentBuilder;
 
 use crate::actions::*;
-use crate::model::{Dims, Page, PasteMode, Sides, Workspace};
-use crate::pdf::booklet::{impose_booklet, unimpose_booklet};
+use crate::model::{Dims, Page, PasteMode, Workspace};
+use crate::pdf::booklet::{impose_booklet, impose_booklet_merged_pairs, unimpose_booklet};
 use crate::pdf::merge::merge_pages_to_sheet;
 use crate::pdf::{
-    ExportPreset, ThumbKey, create_blank_pages, export_selection, export_pdf_with_preset,
-    import_pdfs, init_pdfium, render_thumbnail,
+    ExportPreset, MergeLayout, MergeOrientation, ThumbKey, create_blank_pages, export_selection,
+    export_pdf_with_preset, import_pdfs, init_pdfium, render_thumbnail,
 };
 use crate::rules::{Step, delete_ruleset, run_ex as run_rules, save_ruleset};
 use crate::ui::auto_arrange::AutoArrangeUi;
-use crate::ui::dialogs::{CropMode, Dialog};
+use crate::ui::dialogs::{CropField, CropMode, Dialog};
+
+/// Shown in the status bar / about line; keep in sync with Cargo.toml (DMG builds read the same).
+const APP_VERSION: &str = env!("CARGO_PKG_VERSION");
 use crate::ui::guide::{auto_arrange_guide_entries, toolbar_guide_entries};
 use crate::ui::theme;
 
@@ -93,7 +96,7 @@ impl AppView {
         self.dialog = Some(Dialog::AutoArrange(ui));
         let set = crate::rules::RuleSet::example_unbound_keep_left();
         // Uses the normal Run path (loading overlay → engine → replace pages).
-        self.run_auto_arrange_with_rules(&set.rules, set.reverse_deferred, window, cx);
+        self.run_auto_arrange_with_rules(&set, window, cx);
     }
 
     fn set_status(&mut self, msg: impl Into<SharedString>, cx: &mut Context<Self>) {
@@ -375,6 +378,13 @@ impl AppView {
         self.after_mutation(window, cx);
     }
     fn on_delete(&mut self, _: &Delete, window: &mut Window, cx: &mut Context<Self>) {
+        // While a modal is open (especially Crop typing), don't delete pages.
+        if self.dialog.is_some() {
+            if matches!(&self.dialog, Some(Dialog::Crop { .. })) {
+                self.crop_backspace(cx);
+            }
+            return;
+        }
         self.workspace.delete_selection();
         self.after_mutation(window, cx);
     }
@@ -421,6 +431,10 @@ impl AppView {
         cx.notify();
     }
     fn on_merge(&mut self, _: &MergePages, _: &mut Window, cx: &mut Context<Self>) {
+        if self.workspace.selection.len() < 2 {
+            self.set_status("Select at least 2 pages to merge", cx);
+            return;
+        }
         self.dialog = Some(Dialog::merge());
         cx.notify();
     }
@@ -526,22 +540,16 @@ impl AppView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let (rules, reverse_deferred) = match &self.dialog {
-            Some(Dialog::AutoArrange(ui)) => {
-                (ui.set.rules.clone(), ui.set.reverse_deferred)
-            }
-            _ => {
-                let ui = AutoArrangeUi::new();
-                (ui.set.rules, ui.set.reverse_deferred)
-            }
+        let set = match &self.dialog {
+            Some(Dialog::AutoArrange(ui)) => ui.set.clone(),
+            _ => AutoArrangeUi::new().set,
         };
-        self.run_auto_arrange_with_rules(&rules, reverse_deferred, window, cx);
+        self.run_auto_arrange_with_rules(&set, window, cx);
     }
 
     fn run_auto_arrange_with_rules(
         &mut self,
-        rules: &[crate::rules::Rule],
-        reverse_deferred: bool,
+        set: &crate::rules::RuleSet,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -556,7 +564,11 @@ impl AppView {
             }
             return;
         }
-        if rules.is_empty() {
+        if set.booklet_merge_pairs {
+            self.run_booklet_merge_pairs(window, cx);
+            return;
+        }
+        if set.rules.is_empty() {
             self.set_status("Auto Arrange failed: no rules to run — add rules first", cx);
             if let Some(Dialog::AutoArrange(ui)) = &mut self.dialog {
                 ui.running = false;
@@ -575,7 +587,8 @@ impl AppView {
 
         let pages = self.workspace.pages.clone();
         let n0 = pages.len();
-        let rules = rules.to_vec();
+        let rules = set.rules.clone();
+        let reverse_deferred = set.reverse_deferred;
         eprintln!(
             "[auto-arrange] start — {n0} page(s), {} rule(s), reverse_deferred={reverse_deferred}",
             rules.len()
@@ -637,6 +650,80 @@ impl AppView {
             .detach();
     }
 
+    /// Booklet impose, then merge every two pages side-by-side into print sheets.
+    fn run_booklet_merge_pairs(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(Dialog::AutoArrange(ui)) = &mut self.dialog {
+            ui.running = true;
+            ui.status = "Booklet order + merging pairs…".into();
+        }
+        self.aa_running = true;
+        self.status = "Auto Arrange: booklet sheets…".into();
+        cx.notify();
+
+        let n0 = self.workspace.pages.len();
+        let entity = cx.entity().clone();
+        window
+            .spawn(cx, async move |cx| {
+                cx.background_executor()
+                    .timer(Duration::from_millis(32))
+                    .await;
+                let _ = cx.update(|window, app| {
+                    entity.update(app, |this, cx| {
+                        let size = this
+                            .workspace
+                            .pages
+                            .first()
+                            .map(|p| p.size_orig)
+                            .unwrap_or(Dims::new(612.0, 792.0));
+                        let result = (|| -> anyhow::Result<Vec<Page>> {
+                            let blank = create_blank_pages(
+                                &mut this.workspace.sources,
+                                1,
+                                size,
+                            )?
+                            .pop()
+                            .ok_or_else(|| anyhow::anyhow!("blank page missing"))?;
+                            let pages = this.workspace.pages.clone();
+                            impose_booklet_merged_pairs(
+                                &pages,
+                                &blank,
+                                &mut this.workspace.sources,
+                            )
+                        })();
+                        this.aa_running = false;
+                        match result {
+                            Ok(out) => {
+                                let n1 = out.len();
+                                eprintln!(
+                                    "[auto-arrange] booklet sheets — {n0} → {n1} sheet(s)"
+                                );
+                                this.dialog = None;
+                                this.workspace.replace_all_pages(out);
+                                this.thumbnails.clear();
+                                this.pending_thumbs.clear();
+                                this.status = format!(
+                                    "Booklet sheets — {n0} pages → {n1} side-by-side sheet(s). Check the grid, then Save / Save As (Undo reverts)."
+                                )
+                                .into();
+                                this.request_thumbs(window, cx);
+                            }
+                            Err(e) => {
+                                eprintln!("[auto-arrange] booklet sheets failed: {e}");
+                                let msg = format!("Booklet sheets failed: {e}");
+                                if let Some(Dialog::AutoArrange(ui)) = &mut this.dialog {
+                                    ui.running = false;
+                                    ui.status = msg.clone();
+                                }
+                                this.status = msg.into();
+                            }
+                        }
+                        cx.notify();
+                    });
+                });
+            })
+            .detach();
+    }
+
     fn with_auto_arrange_ui<R>(
         &mut self,
         f: impl FnOnce(&mut AutoArrangeUi) -> R,
@@ -673,17 +760,43 @@ impl AppView {
                 }
                 self.after_mutation(window, cx);
             }
-            Dialog::Crop { sides, mode } => {
+            Dialog::Crop {
+                left,
+                right,
+                top,
+                bottom,
+                mode,
+                ..
+            } => {
+                if self.workspace.selection.is_empty() {
+                    self.set_status("Select page(s) first, then Crop", cx);
+                    return;
+                }
+                let sides = Dialog::crop_sides(&left, &right, &top, &bottom);
                 match mode {
                     CropMode::Crop => self.workspace.crop_selection(sides),
                     CropMode::Hide => self.workspace.hide_selection(sides),
                 }
+                self.set_status(
+                    format!(
+                        "{} L{:.0}% R{:.0}% T{:.0}% B{:.0}%",
+                        match mode {
+                            CropMode::Crop => "Cropped",
+                            CropMode::Hide => "Hidden",
+                        },
+                        sides.left * 100.0,
+                        sides.right * 100.0,
+                        sides.top * 100.0,
+                        sides.bottom * 100.0
+                    ),
+                    cx,
+                );
                 self.after_mutation(window, cx);
             }
-            Dialog::Merge { layout } => {
+            Dialog::Merge { orientation } => {
                 let selected = self.workspace.selected_pages();
-                if selected.is_empty() {
-                    self.set_status("Select pages to merge", cx);
+                if selected.len() < 2 {
+                    self.set_status("Select at least 2 pages to merge", cx);
                     return;
                 }
                 let at = self
@@ -693,19 +806,27 @@ impl AppView {
                     .next()
                     .copied()
                     .unwrap_or(0);
-                // merge_pages_to_sheet needs &SourceRegistry and &mut SourceRegistry;
-                // temporarily take sources via pointer cast isn't safe — pass through workspace.
+                let layout = MergeLayout::from_orientation(orientation, selected.len());
                 match merge_pages_to_sheet(&selected, &layout, &mut self.workspace.sources) {
                     Ok(page) => {
+                        let n = selected.len();
                         self.workspace.delete_selection();
+                        let insert_at = at.min(self.workspace.pages.len());
                         self.workspace.clipboard = vec![page];
                         self.workspace.clear_selection();
-                        if at < self.workspace.pages.len() {
-                            self.workspace.selection.insert(at);
+                        if insert_at < self.workspace.pages.len() {
+                            self.workspace.selection.insert(insert_at);
                             self.workspace.paste(PasteMode::Before);
                         } else {
                             self.workspace.paste(PasteMode::After);
                         }
+                        self.set_status(
+                            format!(
+                                "Merged {n} pages ({})",
+                                orientation.label().to_ascii_lowercase()
+                            ),
+                            cx,
+                        );
                         self.after_mutation(window, cx);
                     }
                     Err(e) => self.set_status(format!("Merge failed: {e}"), cx),
@@ -1736,6 +1857,17 @@ impl AppView {
                     .flex_wrap()
                     .gap_2()
                     .justify_end()
+                    .child(Self::btn("aa-load-booklet", "Booklet Sheets", cx, |t, _, _, cx| {
+                        t.with_auto_arrange_ui(|ui| {
+                            ui.set = crate::rules::RuleSet::example_booklet_sheets();
+                            ui.selected_rule = 0;
+                            ui.show_help = false;
+                            ui.status =
+                                "Loaded Booklet Sheets (booklet order → merge pairs side-by-side)"
+                                    .into();
+                        });
+                        cx.notify();
+                    }))
                     .child(Self::btn("aa-load-ex", "Load Example", cx, |t, _, _, cx| {
                         t.with_auto_arrange_ui(|ui| {
                             ui.set = crate::rules::RuleSet::example_unbound_flip();
@@ -1832,21 +1964,14 @@ impl AppView {
                                 ) {
                                     return;
                                 }
-                                let (rules, reverse_deferred) = match &this.dialog {
-                                    Some(Dialog::AutoArrange(ui)) => {
-                                        (ui.set.rules.clone(), ui.set.reverse_deferred)
-                                    }
-                                    _ => (Vec::new(), false),
+                                let set = match &this.dialog {
+                                    Some(Dialog::AutoArrange(ui)) => ui.set.clone(),
+                                    _ => AutoArrangeUi::new().set,
                                 };
                                 if let Some(Dialog::AutoArrange(ui)) = &this.dialog {
                                     let _ = save_ruleset(&ui.set);
                                 }
-                                this.run_auto_arrange_with_rules(
-                                    &rules,
-                                    reverse_deferred,
-                                    window,
-                                    cx,
-                                );
+                                this.run_auto_arrange_with_rules(&set, window, cx);
                             }))
                             .child(if running {
                                 "Running…"
@@ -1904,6 +2029,309 @@ impl AppView {
             .into_any_element();
 
         Self::modal_shell(800.0, Some(620.0), content)
+    }
+
+    fn crop_field_mut<'a>(
+        left: &'a mut String,
+        right: &'a mut String,
+        top: &'a mut String,
+        bottom: &'a mut String,
+        field: CropField,
+    ) -> &'a mut String {
+        match field {
+            CropField::Left => left,
+            CropField::Right => right,
+            CropField::Top => top,
+            CropField::Bottom => bottom,
+        }
+    }
+
+    fn crop_nudge(&mut self, field: CropField, delta: i32, cx: &mut Context<Self>) {
+        let Some(Dialog::Crop {
+            left,
+            right,
+            top,
+            bottom,
+            focused,
+            ..
+        }) = &mut self.dialog
+        else {
+            return;
+        };
+        *focused = field;
+        let draft = Self::crop_field_mut(left, right, top, bottom, field);
+        let cur: i32 = draft.parse().unwrap_or(0);
+        let next = (cur + delta).clamp(0, 49);
+        *draft = next.to_string();
+        cx.notify();
+    }
+
+    fn crop_set_all(&mut self, pct: i32, cx: &mut Context<Self>) {
+        let Some(Dialog::Crop {
+            left,
+            right,
+            top,
+            bottom,
+            ..
+        }) = &mut self.dialog
+        else {
+            return;
+        };
+        let s = pct.clamp(0, 49).to_string();
+        *left = s.clone();
+        *right = s.clone();
+        *top = s.clone();
+        *bottom = s;
+        cx.notify();
+    }
+
+    fn crop_type_char(&mut self, ch: char, cx: &mut Context<Self>) {
+        let Some(Dialog::Crop {
+            left,
+            right,
+            top,
+            bottom,
+            focused,
+            ..
+        }) = &mut self.dialog
+        else {
+            return;
+        };
+        if !ch.is_ascii_digit() {
+            return;
+        }
+        let draft = Self::crop_field_mut(left, right, top, bottom, *focused);
+        if draft == "0" {
+            draft.clear();
+        }
+        if draft.len() >= 2 {
+            return;
+        }
+        draft.push(ch);
+        if let Ok(v) = draft.parse::<i32>() {
+            if v > 49 {
+                *draft = "49".into();
+            }
+        }
+        cx.notify();
+    }
+
+    fn crop_backspace(&mut self, cx: &mut Context<Self>) {
+        let Some(Dialog::Crop {
+            left,
+            right,
+            top,
+            bottom,
+            focused,
+            ..
+        }) = &mut self.dialog
+        else {
+            return;
+        };
+        let draft = Self::crop_field_mut(left, right, top, bottom, *focused);
+        draft.pop();
+        if draft.is_empty() {
+            *draft = "0".into();
+        }
+        cx.notify();
+    }
+
+    fn render_crop_field_row(
+        &self,
+        field: CropField,
+        value: &str,
+        focused: CropField,
+        cx: &mut Context<Self>,
+    ) -> gpui::AnyElement {
+        let is_focused = field == focused;
+        let dec_id: SharedString = format!("crop-{}-dec", field.label()).into();
+        let inc_id: SharedString = format!("crop-{}-inc", field.label()).into();
+        let field_id: SharedString = format!("crop-{}-field", field.label()).into();
+        div()
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap_2()
+            .min_w_0()
+            .w_full()
+            .child(
+                div()
+                    .w(px(72.))
+                    .text_sm()
+                    .text_color(theme::text_dim())
+                    .child(field.label()),
+            )
+            .child(
+                div()
+                    .id(dec_id)
+                    .px_2()
+                    .py_1()
+                    .rounded_md()
+                    .bg(theme::surface_active())
+                    .cursor_pointer()
+                    .text_sm()
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.crop_nudge(field, -1, cx);
+                    }))
+                    .child("−"),
+            )
+            .child(
+                div()
+                    .id(field_id)
+                    .flex_1()
+                    .min_w_0()
+                    .px_3()
+                    .py_2()
+                    .rounded_lg()
+                    .border_1()
+                    .border_color(if is_focused {
+                        theme::accent()
+                    } else {
+                        theme::border_strong()
+                    })
+                    .bg(theme::bg_elevated())
+                    .cursor_pointer()
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        if let Some(Dialog::Crop { focused, .. }) = &mut this.dialog {
+                            *focused = field;
+                        }
+                        cx.notify();
+                    }))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .justify_between()
+                            .min_w_0()
+                            .child(
+                                div()
+                                    .text_color(theme::text())
+                                    .font_weight(gpui::FontWeight::MEDIUM)
+                                    .child(format!("{value}%")),
+                            )
+                            .when(is_focused, |el| {
+                                el.child(
+                                    div()
+                                        .text_xs()
+                                        .text_color(theme::accent())
+                                        .child("type"),
+                                )
+                            }),
+                    ),
+            )
+            .child(
+                div()
+                    .id(inc_id)
+                    .px_2()
+                    .py_1()
+                    .rounded_md()
+                    .bg(theme::surface_active())
+                    .cursor_pointer()
+                    .text_sm()
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.crop_nudge(field, 1, cx);
+                    }))
+                    .child("+"),
+            )
+            .into_any_element()
+    }
+
+    fn render_crop_modal(&self, cx: &mut Context<Self>) -> gpui::AnyElement {
+        let (left, right, top, bottom, focused, mode) = match &self.dialog {
+            Some(Dialog::Crop {
+                left,
+                right,
+                top,
+                bottom,
+                focused,
+                mode,
+            }) => (
+                left.clone(),
+                right.clone(),
+                top.clone(),
+                bottom.clone(),
+                *focused,
+                *mode,
+            ),
+            _ => (
+                "0".into(),
+                "0".into(),
+                "0".into(),
+                "0".into(),
+                CropField::Left,
+                CropMode::Crop,
+            ),
+        };
+        let title = match mode {
+            CropMode::Crop => "Crop margins",
+            CropMode::Hide => "Hide margins",
+        };
+
+        let content = div()
+            .flex()
+            .flex_col()
+            .gap_3()
+            .min_w_0()
+            .w_full()
+            .on_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
+                if !matches!(&this.dialog, Some(Dialog::Crop { .. })) {
+                    return;
+                }
+                let key = event.keystroke.key.as_str();
+                if key == "backspace" || key == "delete" {
+                    this.crop_backspace(cx);
+                    cx.stop_propagation();
+                    return;
+                }
+                if key.len() == 1 {
+                    if let Some(ch) = key.chars().next() {
+                        if ch.is_ascii_digit() {
+                            this.crop_type_char(ch, cx);
+                            cx.stop_propagation();
+                        }
+                    }
+                }
+            }))
+            .child(Self::modal_title(title))
+            .child(Self::modal_body_text(
+                "Enter how much to trim from each side (0–49%). Click a field, then type or use − / +.",
+            ))
+            .child(self.render_crop_field_row(CropField::Left, &left, focused, cx))
+            .child(self.render_crop_field_row(CropField::Right, &right, focused, cx))
+            .child(self.render_crop_field_row(CropField::Top, &top, focused, cx))
+            .child(self.render_crop_field_row(CropField::Bottom, &bottom, focused, cx))
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .gap_2()
+                    .child(Self::btn_ghost("crop-preset-5", "5% all", cx, |this, _, _, cx| {
+                        this.crop_set_all(5, cx);
+                    }))
+                    .child(Self::btn_ghost("crop-preset-10", "10% all", cx, |this, _, _, cx| {
+                        this.crop_set_all(10, cx);
+                    }))
+                    .child(Self::btn_ghost("crop-preset-0", "Reset", cx, |this, _, _, cx| {
+                        this.crop_set_all(0, cx);
+                    })),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .gap_2()
+                    .justify_end()
+                    .child(Self::btn_ghost("crop-cancel", "Cancel", cx, |this, _, _, cx| {
+                        this.dialog = None;
+                        cx.notify();
+                    }))
+                    .child(Self::btn_primary("crop-ok", "Apply", cx, |this, _, window, cx| {
+                        this.apply_dialog(window, cx);
+                    })),
+            )
+            .into_any_element();
+
+        Self::modal_shell(460.0, None, content)
     }
 
     fn render_export_quality_modal(&self, cx: &mut Context<Self>) -> gpui::AnyElement {
@@ -1973,6 +2401,101 @@ impl AppView {
         Self::modal_shell(460.0, None, content)
     }
 
+    fn render_merge_modal(&self, cx: &mut Context<Self>) -> gpui::AnyElement {
+        let selected = match &self.dialog {
+            Some(Dialog::Merge { orientation }) => *orientation,
+            _ => MergeOrientation::SideBySide,
+        };
+        let n = self.workspace.selection.len().max(2);
+
+        let option_btn = |id: &'static str,
+                          orientation_choice: MergeOrientation,
+                          selected: MergeOrientation,
+                          cx: &mut Context<Self>| {
+            let is_sel = orientation_choice == selected;
+            div()
+                .id(id)
+                .px_3()
+                .py_3()
+                .rounded_lg()
+                .bg(if is_sel {
+                    theme::accent()
+                } else {
+                    theme::surface_hover()
+                })
+                .when(!is_sel, |el| {
+                    el.border_1().border_color(theme::border_strong())
+                })
+                .cursor_pointer()
+                .text_color(if is_sel {
+                    theme::on_accent()
+                } else {
+                    theme::text()
+                })
+                .font_weight(if is_sel {
+                    gpui::FontWeight::MEDIUM
+                } else {
+                    gpui::FontWeight::NORMAL
+                })
+                .whitespace_normal()
+                .min_w_0()
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    if let Some(Dialog::Merge { orientation }) = &mut this.dialog {
+                        *orientation = orientation_choice;
+                    }
+                    cx.notify();
+                }))
+                .child(orientation_choice.label())
+        };
+
+        let content = div()
+            .flex()
+            .flex_col()
+            .gap_3()
+            .min_w_0()
+            .w_full()
+            .child(Self::modal_title("Merge pages"))
+            .child(Self::modal_body_text(format!(
+                "Combine {n} selected pages onto one sheet. Side by side leaves a fold gutter in the middle for booklet printing."
+            )))
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_2()
+                    .min_w_0()
+                    .child(option_btn(
+                        "merge-side",
+                        MergeOrientation::SideBySide,
+                        selected,
+                        cx,
+                    ))
+                    .child(option_btn(
+                        "merge-stack",
+                        MergeOrientation::Stacked,
+                        selected,
+                        cx,
+                    )),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .gap_2()
+                    .justify_end()
+                    .child(Self::btn_ghost("merge-cancel", "Cancel", cx, |this, _, _, cx| {
+                        this.dialog = None;
+                        cx.notify();
+                    }))
+                    .child(Self::btn_primary("merge-ok", "Merge", cx, |this, _, window, cx| {
+                        this.apply_dialog(window, cx);
+                    })),
+            )
+            .into_any_element();
+
+        Self::modal_shell(460.0, None, content)
+    }
+
     fn render_dialog(&self, cx: &mut Context<Self>) -> gpui::AnyElement {
         let Some(dialog) = &self.dialog else {
             return div().into_any_element();
@@ -1987,17 +2510,22 @@ impl AppView {
         if matches!(dialog, Dialog::ExportQuality) {
             return self.render_export_quality_modal(cx);
         }
+        if matches!(dialog, Dialog::Merge { .. }) {
+            return self.render_merge_modal(cx);
+        }
+        if matches!(dialog, Dialog::Crop { .. }) {
+            return self.render_crop_modal(cx);
+        }
 
         let title = match dialog {
             Dialog::Split { .. } => "Split Pages",
-            Dialog::Crop { mode, .. } => match mode {
-                CropMode::Crop => "Crop Margins",
-                CropMode::Hide => "Hide Margins",
-            },
-            Dialog::Merge { .. } => "Merge Pages",
             Dialog::Scale { .. } => "Page Scale",
             Dialog::Message { title, .. } => title.as_str(),
-            Dialog::Guide | Dialog::AutoArrange(_) | Dialog::ExportQuality => unreachable!(),
+            Dialog::Guide
+            | Dialog::AutoArrange(_)
+            | Dialog::ExportQuality
+            | Dialog::Merge { .. }
+            | Dialog::Crop { .. } => unreachable!(),
         };
 
         let body: SharedString = match dialog {
@@ -2008,24 +2536,13 @@ impl AppView {
                 if *equal { "equal" } else { "custom %" }
             )
             .into(),
-            Dialog::Crop { sides, .. } => format!(
-                "L {:.0}%  R {:.0}%  T {:.0}%  B {:.0}% — OK applies 5% each side if empty",
-                sides.left * 100.0,
-                sides.right * 100.0,
-                sides.top * 100.0,
-                sides.bottom * 100.0
-            )
-            .into(),
-            Dialog::Merge { layout } => format!(
-                "{}×{}  margin {}pt",
-                layout.columns, layout.rows, layout.margin_pt
-            )
-            .into(),
             Dialog::Scale { percent } => format!("{percent:.0}%").into(),
             Dialog::Message { body, .. } => body.clone().into(),
-            Dialog::Guide | Dialog::AutoArrange(_) | Dialog::ExportQuality => {
-                SharedString::default()
-            },
+            Dialog::Guide
+            | Dialog::AutoArrange(_)
+            | Dialog::ExportQuality
+            | Dialog::Merge { .. }
+            | Dialog::Crop { .. } => SharedString::default(),
         };
 
         let content = div()
@@ -2047,11 +2564,6 @@ impl AppView {
                         cx.notify();
                     }))
                     .child(Self::btn_primary("dlg-ok", "OK", cx, |this, _, window, cx| {
-                        if let Some(Dialog::Crop { sides, .. }) = &mut this.dialog {
-                            if sides.is_zero() {
-                                *sides = Sides::new(0.05, 0.05, 0.05, 0.05);
-                            }
-                        }
                         this.apply_dialog(window, cx);
                     })),
             )
@@ -2093,7 +2605,7 @@ impl Render for AppView {
         let aa_running = self.aa_running
             || matches!(&self.dialog, Some(Dialog::AutoArrange(ui)) if ui.running);
         let status = format!(
-            "{}{}  |  {} page(s), {} selected  |  zoom {:.0}%",
+            "v{APP_VERSION}  |  {}{}  |  {} page(s), {} selected  |  zoom {:.0}%",
             self.status,
             dirty,
             page_count,

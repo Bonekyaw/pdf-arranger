@@ -8,6 +8,10 @@ pub struct RuleSet {
     /// When true, deferred pages are reversed before appending (unbound flip scans).
     #[serde(default)]
     pub reverse_deferred: bool,
+    /// When true, Auto Arrange ignores Emit/Defer steps and instead booklet-imposes
+    /// then merges consecutive pairs side-by-side into print sheets.
+    #[serde(default)]
+    pub booklet_merge_pairs: bool,
 }
 
 impl Default for RuleSet {
@@ -16,6 +20,7 @@ impl Default for RuleSet {
             name: "Default".into(),
             rules: Vec::new(),
             reverse_deferred: false,
+            booklet_merge_pairs: false,
         }
     }
 }
@@ -25,10 +30,27 @@ impl RuleSet {
     /// Emits ascending fronts, defers backs, then reverses deferred so the
     /// back half also reads forward (…, 31, 32, 33) instead of interleaved
     /// (3, 33, 5, 31).
+    /// Booklet print sheets: reorder like the Booklet toolbar action, then merge
+    /// each pair side-by-side (with fold gutter) into one output page per sheet.
+    pub fn example_booklet_sheets() -> Self {
+        Self {
+            name: "Booklet Sheets".into(),
+            reverse_deferred: false,
+            booklet_merge_pairs: true,
+            rules: vec![Rule {
+                id: Uuid::new_v4(),
+                name: "Booklet order → merge pairs".into(),
+                take_count: 1,
+                steps: Vec::new(),
+            }],
+        }
+    }
+
     pub fn example_unbound_flip() -> Self {
         Self {
             name: "Unbound Flip".into(),
             reverse_deferred: true,
+            booklet_merge_pairs: false,
             rules: vec![
                 Rule {
                     id: Uuid::new_v4(),
@@ -68,6 +90,7 @@ impl RuleSet {
         Self {
             name: "Unbound Keep Left".into(),
             reverse_deferred: false,
+            booklet_merge_pairs: false,
             rules: vec![Rule {
                 id: Uuid::new_v4(),
                 name: "Split keep L, end R".into(),
@@ -86,6 +109,7 @@ impl RuleSet {
         Self {
             name: "Unbound Keep Right".into(),
             reverse_deferred: false,
+            booklet_merge_pairs: false,
             rules: vec![Rule {
                 id: Uuid::new_v4(),
                 name: "Emit right, defer left→end".into(),

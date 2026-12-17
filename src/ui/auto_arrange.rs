@@ -24,17 +24,15 @@ impl Default for AutoArrangeUi {
 
 impl AutoArrangeUi {
     pub fn new() -> Self {
-        // Always start empty — users define every rule themselves (Load / Unbound / Example optional).
+        // Default: booklet order + side-by-side pair merge (print sheets).
+        // Load Example / Unbound L/R still available for scan workflows.
         Self {
-            set: RuleSet {
-                name: "Custom".into(),
-                rules: Vec::new(),
-                reverse_deferred: false,
-            },
+            set: RuleSet::example_booklet_sheets(),
             selected_rule: 0,
             index_draft: 1,
             saved_names: list_rulesets().unwrap_or_default(),
-            status: String::new(),
+            status: "Booklet Sheets — Run merges pairs side-by-side after booklet order."
+                .into(),
             show_help: false,
             running: false,
         }

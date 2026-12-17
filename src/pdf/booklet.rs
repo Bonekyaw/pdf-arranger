@@ -1,6 +1,10 @@
 //! Booklet impose / unimpose helpers (pdfarranger-style).
 
-use crate::model::Page;
+use anyhow::Result;
+
+use crate::model::{Page, SourceRegistry};
+use crate::pdf::merge::merge_pages_to_sheet;
+use crate::pdf::split::MergeLayout;
 
 /// Generate booklet order: rearrange pages for printing as a booklet.
 /// Pads to a multiple of 4 with `None` placeholders (caller inserts blanks).
@@ -41,6 +45,26 @@ pub fn impose_booklet(pages: &[Page], blank: &Page) -> Vec<Page> {
         .collect()
 }
 
+/// Booklet-impose pages, then merge each consecutive pair side-by-side into
+/// one print sheet (with fold gutter). Output length is `ceil(padded/2)`.
+pub fn impose_booklet_merged_pairs(
+    pages: &[Page],
+    blank: &Page,
+    registry: &mut SourceRegistry,
+) -> Result<Vec<Page>> {
+    let imposed = impose_booklet(pages, blank);
+    let layout = MergeLayout::side_by_side(2);
+    let mut sheets = Vec::with_capacity(imposed.len() / 2);
+    for pair in imposed.chunks(2) {
+        if pair.len() == 2 {
+            sheets.push(merge_pages_to_sheet(pair, &layout, registry)?);
+        } else {
+            sheets.push(pair[0].duplicate());
+        }
+    }
+    Ok(sheets)
+}
+
 /// Split unimposition: reverse of booklet_order for a document that was imposed.
 pub fn unimpose_booklet(pages: &[Page]) -> Vec<Page> {
     let n = pages.len();
@@ -71,5 +95,13 @@ mod tests {
     fn booklet_pads_to_multiple_of_four() {
         let order = booklet_order(5);
         assert_eq!(order.len(), 8);
+    }
+
+    #[test]
+    fn booklet_eight_pairs_for_sheets() {
+        // Sheet backs/fronts: (8|1), (2|7), (6|3), (4|5) in 1-based terms.
+        let order = booklet_order(8);
+        assert_eq!(order, vec![7, 0, 1, 6, 5, 2, 3, 4]);
+        assert_eq!(order.chunks(2).count(), 4);
     }
 }

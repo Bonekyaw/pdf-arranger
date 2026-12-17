@@ -83,11 +83,11 @@ pub fn toolbar_guide_entries() -> &'static [GuideEntry] {
         },
         GuideEntry {
             label: "Crop…",
-            description_my: "ရွေးထားသော စာမျက်နှာများ၏ အနားများကို ဖြတ်တောက် (crop) ရန် ဆက်တင်ဖွင့်သည်။",
+            description_my: "ရွေးထားသော စာမျက်နှာများ၏ အနားများကို ဖြတ်တောက်သည်။ Left / Right / Top / Bottom % ကို သီးခြား ထည့်နိုင်သည် (− / + သို့မဟုတ် ကီးဘုတ်ဖြင့်)။",
         },
         GuideEntry {
             label: "Merge…",
-            description_my: "ရွေးထားသော စာမျက်နှာများစွာကို စာရွက်တစ်ရွက်တည်းပေါ် ပေါင်းစည်းသည်။",
+            description_my: "ရွေးထားသော စာမျက်နှာနှစ်ရွက်+ ကို စာရွက်တစ်ရွက်တည်းပေါ် ပေါင်းသည်။ ဘေးချင်းယှဉ် (side by side — အလယ်တွင် ခေါက်ရန် gap) သို့မဟုတ် အပေါ်အောက် (stacked) ရွေးနိုင်သည်။",
         },
         GuideEntry {
             label: "Reverse",
@@ -120,7 +120,7 @@ pub fn toolbar_guide_entries() -> &'static [GuideEntry] {
         GuideEntry {
             label: "Auto Arrange",
             description_my:
-                "Rule များဖြင့် စာမျက်နှာများကို အလိုအလျောက် စီမံသည်။ Run က ရလဒ်ကို အက်ပ်ထဲမှာ ပြင်ကြည့်စေသည် — စိတ်တိုင်းကျမှ Save / Save As။ «လမ်းညွှန်» ဖြင့် အသေးစိတ် ဖတ်နိုင်သည်။",
+                "ပုံမှန် — Booklet အစဉ်ပြန်စီပြီး စာမျက်နှာနှစ်ရွက်ချင်း ဘေးချင်းယှဉ် ပေါင်းကာ ပုံနှိပ်စာရွက်များ ထုတ်သည်။ Unbound Flip / L / R ကို Load ဖြင့် ရွေးနိုင်သည်။ Run က ရလဒ်ကို အက်ပ်ထဲမှာ ပြသည် — စိတ်တိုင်းကျမှ Save / Save As။",
         },
         GuideEntry {
             label: "Help",
@@ -190,6 +190,11 @@ pub fn auto_arrange_guide_entries() -> &'static [GuideEntry] {
         GuideEntry {
             label: "Delete #",
             description_my: "scratch မှ ရွေးထားသော နံပါတ်(#) များကို ဖယ်ရှားသည်။",
+        },
+        GuideEntry {
+            label: "Booklet Sheets (default)",
+            description_my:
+                "ပုံမှန် Auto Arrange — Booklet ခလုတ်ကဲ့သို့ စာမျက်နှာအစဉ်ပြန်စီပြီး၊ နှစ်ရွက်ချင်း ဘေးချင်းယှဉ် (side-by-side၊ အလယ် fold gap) ပေါင်းကာ ပုံနှိပ်စာရွက်များ ထုတ်သည်။ Run နှိပ်ရုံဖြင့် ရလဒ်ကို အက်ပ်ထဲမှာ ပြသည်။",
         },
         GuideEntry {
             label: "Load Example / Unbound",

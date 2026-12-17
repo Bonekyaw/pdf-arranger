@@ -1,7 +1,7 @@
 //! Simple in-app modal dialog state for split / crop / merge / guide / auto-arrange.
 
 use crate::model::Sides;
-use crate::pdf::MergeLayout;
+use crate::pdf::MergeOrientation;
 use crate::ui::auto_arrange::AutoArrangeUi;
 
 #[derive(Debug, Clone)]
@@ -14,11 +14,16 @@ pub enum Dialog {
         equal: bool,
     },
     Crop {
-        sides: Sides,
+        /// Percent strings shown in the Left / Right / Top / Bottom fields (0–49).
+        left: String,
+        right: String,
+        top: String,
+        bottom: String,
+        focused: CropField,
         mode: CropMode,
     },
     Merge {
-        layout: MergeLayout,
+        orientation: MergeOrientation,
     },
     Scale {
         percent: f32,
@@ -40,6 +45,25 @@ pub enum CropMode {
     Hide,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CropField {
+    Left,
+    Right,
+    Top,
+    Bottom,
+}
+
+impl CropField {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Left => "Left",
+            Self::Right => "Right",
+            Self::Top => "Top",
+            Self::Bottom => "Bottom",
+        }
+    }
+}
+
 impl Dialog {
     pub fn split_equal() -> Self {
         Self::Split {
@@ -53,26 +77,29 @@ impl Dialog {
 
     pub fn crop() -> Self {
         Self::Crop {
-            sides: Sides::default(),
+            left: "0".into(),
+            right: "0".into(),
+            top: "0".into(),
+            bottom: "0".into(),
+            focused: CropField::Left,
             mode: CropMode::Crop,
         }
     }
 
     pub fn hide() -> Self {
         Self::Crop {
-            sides: Sides::default(),
+            left: "0".into(),
+            right: "0".into(),
+            top: "0".into(),
+            bottom: "0".into(),
+            focused: CropField::Left,
             mode: CropMode::Hide,
         }
     }
 
     pub fn merge() -> Self {
         Self::Merge {
-            layout: MergeLayout {
-                columns: 2,
-                rows: 1,
-                margin_pt: 0.0,
-                horizontal_order: true,
-            },
+            orientation: MergeOrientation::SideBySide,
         }
     }
 
@@ -90,5 +117,24 @@ impl Dialog {
 
     pub fn export_quality() -> Self {
         Self::ExportQuality
+    }
+
+    /// Parse crop/hide percent fields into fractional [`Sides`] (0.0–0.49 each).
+    pub fn crop_sides(left: &str, right: &str, top: &str, bottom: &str) -> Sides {
+        Sides::new(
+            Self::parse_pct(left),
+            Self::parse_pct(right),
+            Self::parse_pct(top),
+            Self::parse_pct(bottom),
+        )
+    }
+
+    fn parse_pct(raw: &str) -> f32 {
+        let cleaned: String = raw
+            .chars()
+            .filter(|c| c.is_ascii_digit() || *c == '.')
+            .collect();
+        let v: f32 = cleaned.parse().unwrap_or(0.0);
+        (v / 100.0).clamp(0.0, 0.49)
     }
 }

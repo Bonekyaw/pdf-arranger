@@ -21,11 +21,12 @@ fn main() {
             cx.on_action(|_: &actions::Quit, cx| cx.quit());
 
             let bounds = Bounds::centered(None, size(px(1100.0), px(760.0)), cx);
+            let title = format!("PDF Ranger {}", env!("CARGO_PKG_VERSION"));
             cx.open_window(
                 WindowOptions {
                     window_bounds: Some(WindowBounds::Windowed(bounds)),
                     titlebar: Some(gpui::TitlebarOptions {
-                        title: Some("PDF Ranger".into()),
+                        title: Some(title.into()),
                         ..Default::default()
                     }),
                     ..Default::default()
